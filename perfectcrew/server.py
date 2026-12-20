@@ -56,8 +56,7 @@ class _AvatarPatchRequest:
 
 @dataclass
 class _SchedulePatchRequest:
-    schedule_minutes: int | None = None
-    schedule_enabled: bool | None = None
+    schedule_enabled: bool
 
 
 @dataclass
@@ -435,10 +434,7 @@ async def api_patch_schedule(
     employee_id: str, payload: _SchedulePatchRequest
 ) -> dict[str, Any]:
     employee = _require_employee(employee_id)
-    if payload.schedule_minutes is not None:
-        employee.schedule_minutes = max(5, payload.schedule_minutes)
-    if payload.schedule_enabled is not None:
-        employee.schedule_enabled = payload.schedule_enabled
+    employee.schedule_enabled = payload.schedule_enabled
     hr.save_employee(employee)
     return {"employee": _employee_payload(employee)}
 

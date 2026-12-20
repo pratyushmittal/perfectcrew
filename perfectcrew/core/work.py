@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import aclosing
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -167,10 +166,6 @@ def has_unfinished_turn(employee: Employee) -> bool:
     return not (isinstance(last, dict) and last.get("role") == "assistant")
 
 
-def _compute_next_run(minutes: int) -> str:
-    return (datetime.now(UTC) + timedelta(minutes=max(5, minutes))).isoformat()
-
-
 def _build_employee_tools(employee: Employee) -> list[Tool]:
     employee_tools: list[Tool] = [
         format_docstring(context=tools.shell_context(employee))(
@@ -273,13 +268,10 @@ async def get_response[T: BaseModel](
         except Exception as exc:
             if is_hired:
                 err_text = f"{type(exc).__name__}: {exc}"
-                next_run = _compute_next_run(employee.schedule_minutes)
                 employee.last_error = err_text
-                employee.next_run_at = next_run
                 try:
                     latest = hr.get_employee(employee.id)
                     latest.last_error = err_text
-                    latest.next_run_at = _compute_next_run(latest.schedule_minutes)
                     hr.save_employee(latest)
                 except ValueError:
                     pass
@@ -291,7 +283,6 @@ async def get_response[T: BaseModel](
             employee.status = "active"
             employee.last_error = ""
             employee.last_run_at = now_iso
-            employee.next_run_at = _compute_next_run(employee.schedule_minutes)
             try:
                 # Reload before saving so concurrent permission/schedule edits aren't clobbered.
                 latest = hr.get_employee(employee.id)
@@ -299,7 +290,6 @@ async def get_response[T: BaseModel](
                 latest.status = "active"
                 latest.last_error = ""
                 latest.last_run_at = now_iso
-                latest.next_run_at = _compute_next_run(latest.schedule_minutes)
                 hr.save_employee(latest)
             except ValueError:
                 pass

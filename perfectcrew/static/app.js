@@ -62,6 +62,13 @@ function formatAssistantHistoryText(text) {
       if (data.permissions?.summary) parts.push(String(data.permissions.summary));
       return parts.join("\n\n");
     }
+    if (typeof data.next_checkin_minutes === "number") {
+      const mins = data.next_checkin_minutes;
+      const when = mins >= 60 && mins % 60 === 0 ? `in ${mins / 60}h` : `in ${mins} min`;
+      return data.reason
+        ? `Scheduled next check-in (${when}): ${data.reason}`
+        : `Scheduled next check-in (${when}).`;
+    }
   } catch (_) {}
   return stripped;
 }
@@ -198,39 +205,6 @@ const SCENES = [
   },
 ];
 
-const STARTER_BRIEFS = [
-  {
-    label: "Security Officer",
-    avatar_id: 0,
-    job_description:
-      "Monitor our local application and server logs, audit repository configs for exposed secrets or misconfigurations, and keep security hygiene tight.",
-    current_struggle:
-      "Nobody checks logs or security configs regularly until something breaks or alerts go off.",
-    success_definition:
-      "Daily clear summary of log anomalies or config risks, zero leaked secrets, and immediate alerts for anything urgent.",
-  },
-  {
-    label: "Social Media Manager",
-    avatar_id: 2,
-    job_description:
-      "Grow our X (Twitter) presence toward 10,000 followers by drafting engaging posts, researching trending conversations to reply to, and creating visuals.",
-    current_struggle:
-      "We go weeks without posting, miss relevant replies in our niche, and spend too much time thinking of content ideas.",
-    success_definition:
-      "Consistent daily high-signal post drafts, curated replies to key voices in our niche, and steadily rising engagement and follower growth.",
-  },
-  {
-    label: "Finance Officer",
-    avatar_id: 3,
-    job_description:
-      "Track expenses, subscriptions, invoices, and burn rate from our exported statements and financial folders.",
-    current_struggle:
-      "Expenses are scattered across CSVs and receipts; we don't catch duplicate subscriptions or spend spikes quickly.",
-    success_definition:
-      "Clean weekly spend summary, flagged anomalies or unused subscriptions, and up-to-date monthly runway estimate.",
-  },
-];
-
 function perfectCrewApp() {
   const savedScene = localStorage.getItem("perfectcrew.scene");
   const initialScene = SCENES.some((s) => s.id === savedScene) ? savedScene : "loft";
@@ -261,7 +235,6 @@ function perfectCrewApp() {
     employees: [],
     pollTimer: null,
 
-    starters: STARTER_BRIEFS,
     brief: {
       job_description: "",
       current_struggle: "",
@@ -308,8 +281,7 @@ function perfectCrewApp() {
 
     sceneCast() {
       const spots = this.currentScene().spots;
-      const people = this.employees.length ? this.employees : this.starters;
-      return people.map((person, idx) => {
+      return this.employees.map((person, idx) => {
         const [x, y] = spots[idx % spots.length];
         return {
           person,
@@ -321,9 +293,6 @@ function perfectCrewApp() {
 
     filteredDirectory() {
       const q = this.rosterQuery.trim().toLowerCase();
-      if (!this.employees.length) {
-        return this.starters.filter((s) => !q || s.label.toLowerCase().includes(q));
-      }
       return this.employees.filter((emp) => {
         if (this.rosterStatus && emp.status !== this.rosterStatus) return false;
         if (!q) return true;
@@ -334,9 +303,6 @@ function perfectCrewApp() {
 
     rosterSummary() {
       const shown = this.filteredDirectory().length;
-      if (!this.employees.length) {
-        return `${shown} starter role${shown === 1 ? "" : "s"}`;
-      }
       const total = this.employees.length;
       return shown === total
         ? `${total} agent${total === 1 ? "" : "s"}`
@@ -453,20 +419,11 @@ function perfectCrewApp() {
       this.loadEmployees();
     },
 
-    goHire(starter = null) {
+    goHire() {
       this.error = "";
       this.notice = "";
       this.candidates = [];
-      if (starter) {
-        this.applyStarter(starter);
-      }
       this.view = "hire";
-    },
-
-    applyStarter(starter) {
-      this.brief.job_description = starter.job_description;
-      this.brief.current_struggle = starter.current_struggle;
-      this.brief.success_definition = starter.success_definition;
     },
 
     async submitAudition() {
@@ -779,7 +736,6 @@ function perfectCrewApp() {
         const data = await this.api(`/api/employees/${this.activeEmployee.id}/schedule`, {
           method: "PATCH",
           body: JSON.stringify({
-            schedule_minutes: Number(this.activeEmployee.schedule_minutes) || 60,
             schedule_enabled: Boolean(this.activeEmployee.schedule_enabled),
           }),
         });

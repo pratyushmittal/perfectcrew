@@ -36,11 +36,15 @@ just web
 
 ## Self-Trigger & Recovery
 
-Each employee wakes up automatically on its own interval (`schedule_minutes`, default 60m), managed by a lightweight background `asyncio` loop in `perfectcrew/core/scheduler.py`:
+Each employee decides their own next check-in time, managed by a lightweight background `asyncio` loop in `perfectcrew/core/scheduler.py`:
 
-- **How it works:** After every turn, the employee's next wake timestamp (`next_run_at`, in UTC) is saved in `employees/index.json`. The scheduler polls every 30 seconds and triggers any enabled employee whose `next_run_at <= now`.
+- **How it works:** The scheduler polls every 30 seconds and nudges any enabled employee whose `next_run_at <= now`, setting `next_run_at` to `null` on each nudge. Whenever `next_run_at` is `null` (after Day 1 or after a nudge), the scheduler asks the employee when they should be nudged next (and why) and saves that timestamp.
 - **If the Mac was asleep or the app was closed at the scheduled time:** Because `next_run_at` is persisted as a wall-clock timestamp rather than an in-memory timer, any overdue check-in runs automatically as soon as the Mac wakes up or the app starts again.
-- **If the Mac disconnects or closes while an employee is working:** The in-flight user message (and each intermediate tool call) is persisted to `history.json` as it happens. On next startup, Perfect Crew detects any hired employee whose `history.json` ends mid-turn (without a final assistant message or recorded error) and automatically appends an `[Automated Resume]` turn on the same chat history so it can inspect progress and finish.
+- **If the Mac disconnects or closes while an employee is working:** The in-flight user message (and each intermediate tool call) is persisted to `history.json` as it happens. On next startup, Perfect Crew detects any hired employee whose `history.json` ends mid-turn (without a final assistant message), closes any dangling tool calls, and automatically appends an `[Automated Resume]` turn on the same chat history so it can inspect progress and finish.
+
+## Blogging
+
+- The scheduler also checks if an employee has done work in the last 24 hours without writing a blog post in that time. If so, it asks them to write a post in `workspace/blog/` about anything—a learning, an update, or a tip or concept related to their job—so they upskill while sharing what they learn.
 
 ## Development & Tests
 ```bash

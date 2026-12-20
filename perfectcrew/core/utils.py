@@ -13,6 +13,10 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def local_now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 def slugify(text: str, *, fallback: str = "employee") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
     return cleaned[:24] or fallback

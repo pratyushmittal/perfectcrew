@@ -73,10 +73,10 @@ class Employee:
     # Localhost Chrome DevTools Protocol (CDP) port for this employee's isolated Chrome profile
     # (0 = not allocated yet; assigned starting at 9223 the first time their browser is opened).
     browser_port: int = 0
-    schedule_minutes: int = 60
     schedule_enabled: bool = True
     last_run_at: str | None = None
     next_run_at: str | None = None
+    next_run_reason: str = ""
     total_cost_usd: float = 0.0
     created_at: str = field(default_factory=lambda: utc_now_iso())
 
@@ -227,6 +227,21 @@ def cleanup_candidates(
         if batch_id is not None and employee.audition_batch_id != batch_id:
             continue
         delete_employee(employee.id)
+
+
+def save_next_run(
+    employee: Employee, next_run_at: str | None, reason: str = ""
+) -> None:
+    """Persist `next_run_at` and `next_run_reason` without clobbering concurrent edits."""
+    employee.next_run_at = next_run_at
+    employee.next_run_reason = reason
+    try:
+        latest = get_employee(employee.id)
+        latest.next_run_at = next_run_at
+        latest.next_run_reason = reason
+        save_employee(latest)
+    except ValueError:
+        pass
 
 
 def get_blog_entries(employee: Employee, limit: int = 10) -> list[dict[str, str]]:

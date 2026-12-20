@@ -604,7 +604,7 @@ def test_startup_resumes_interrupted_employee_when_scheduler_enabled(
 
 
 @pytest.mark.asyncio
-async def test_scheduler_triggers_daily_blog_update_after_work(
+async def test_scheduler_triggers_checkin_reschedule_and_daily_blog(
     isolated_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -614,16 +614,28 @@ async def test_scheduler_triggers_daily_blog_update_after_work(
 
     calls: list[str] = []
 
-    async def fake_blog(employee: Employee) -> tuple[Any, float]:
-        calls.append(f"blog:{employee.id}")
-        return SimpleNamespace(output_text="Blog updated."), 0.0
-
     async def fake_checkin(employee: Employee) -> tuple[Any, float]:
         calls.append(f"checkin:{employee.id}")
+        employee.next_run_at = None
+        hr.save_employee(employee)
         return SimpleNamespace(output_text="Checked in."), 0.0
 
-    monkeypatch.setattr(scheduler, "run_update_blog", fake_blog)
+    async def fake_ask_next(employee: Employee) -> tuple[Any, float]:
+        calls.append(f"schedule:{employee.id}")
+        employee.next_run_at = (datetime.now(UTC) + timedelta(hours=6)).isoformat()
+        hr.save_employee(employee)
+        return SimpleNamespace(output_text="Scheduled."), 0.0
+
+    async def fake_blog(employee: Employee) -> tuple[Any, float]:
+        calls.append(f"blog:{employee.id}")
+        (employee.workspace_path / "blog" / "2026-12-20.md").write_text(
+            "# Note\n\nAll good.\n", encoding="utf-8"
+        )
+        return SimpleNamespace(output_text="Blog updated."), 0.0
+
     monkeypatch.setattr(scheduler, "run_checkin", fake_checkin)
+    monkeypatch.setattr(scheduler, "ask_next_checkin", fake_ask_next)
+    monkeypatch.setattr(scheduler, "run_update_blog", fake_blog)
 
     now = datetime.now(UTC)
     emp = Employee(
@@ -639,16 +651,34 @@ async def test_scheduler_triggers_daily_blog_update_after_work(
     )
     hr.save_employee(emp)
 
-    # Worked within 24h and no blog entry yet -> triggers update_blog
+    # 1. Overdue next_run_at -> runs check-in nudge (which clears next_run_at)
     await scheduler._run_scheduled_employee("blog-emp")
-    assert calls == ["blog:blog-emp"]
+    # 2. next_run_at is now None -> asks employee when to nudge next
+    await scheduler._run_scheduled_employee("blog-emp")
+    # 3. next_run_at is now in the future, worked within 24h & no blog -> runs daily blog
+    await scheduler._run_scheduled_employee("blog-emp")
+    # 4. Blog is fresh and next_run_at is in the future -> nothing to do
+    await scheduler._run_scheduled_employee("blog-emp")
 
-    # Once a fresh blog post exists -> next scheduled run triggers regular checkin
-    (emp.workspace_path / "blog" / "2026-12-19.md").write_text(
-        "# Day 1\n\nAll good.\n", encoding="utf-8"
-    )
+    assert calls == [
+        "checkin:blog-emp",
+        "schedule:blog-emp",
+        "blog:blog-emp",
+    ]
+
+    # 5. If a blog run finishes without creating a file, cooldown prevents a 30s retry loop
+    (emp.workspace_path / "blog" / "2026-12-20.md").unlink()
+
+    async def fake_noop_blog(employee: Employee) -> tuple[Any, float]:
+        calls.append(f"noop-blog:{employee.id}")
+        return SimpleNamespace(output_text="Skipped."), 0.0
+
+    monkeypatch.setattr(scheduler, "run_update_blog", fake_noop_blog)
     await scheduler._run_scheduled_employee("blog-emp")
-    assert calls == ["blog:blog-emp", "checkin:blog-emp"]
+    await scheduler._run_scheduled_employee("blog-emp")
+    assert calls[-1] == "noop-blog:blog-emp"
+    assert calls.count("noop-blog:blog-emp") == 1
+    scheduler._blog_retry_after.clear()
 
 
 @pytest.mark.asyncio
@@ -723,3 +753,141 @@ async def test_get_response_closes_dangling_tool_calls_before_replay(
     ]
     assert sent[2]["call_id"] == "call_interrupted"
     assert "Interrupted" in sent[2]["output"]
+
+
+@pytest.mark.asyncio
+async def test_self_scheduled_checkin_and_nudge_cycle(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from perfectcrew.core.llm_calls.ask_next_checkin import (
+        _NextCheckin,
+        ask_next_checkin,
+    )
+    from perfectcrew.core.llm_calls.checkin import run_checkin
+
+    emp = Employee(
+        id="sched-emp",
+        name="Maya",
+        role_title="Security Officer",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    scripted_schedules = iter(
+        [
+            _NextCheckin(next_checkin_minutes=5, reason="clamped floor"),
+            _NextCheckin(next_checkin_minutes=20 * 24 * 60, reason="clamped ceiling"),
+            _NextCheckin(next_checkin_minutes=0, reason=None),
+            _NextCheckin(
+                next_checkin_minutes=180,
+                reason="Check replies on today's post",
+            ),
+        ]
+    )
+    captured_nudge_prompts: list[str] = []
+
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_structured_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        text_format: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        assert text_format is _NextCheckin
+        parsed = next(scripted_schedules)
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": parsed.model_dump_json()}],
+            }
+        )
+        yield SimpleNamespace(output_parsed=parsed, output_text=""), 0.001
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        captured_nudge_prompts.append(str(input[-1].get("content", "")))
+        reply = "Checked replies, all good."
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield SimpleNamespace(id="resp_nudge", output_text=reply), 0.001
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(
+        work, "_callable_get_structured_response", fake_get_structured_response
+    )
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+    # 1. Floor clamp (5m -> >= 15m)
+    await ask_next_checkin(emp)
+    saved = hr.get_employee(emp.id)
+    assert datetime.fromisoformat(saved.next_run_at or "") >= datetime.now(
+        UTC
+    ) + timedelta(minutes=14)
+
+    # 2. Ceiling clamp (20d -> <= 7d)
+    await ask_next_checkin(saved)
+    saved = hr.get_employee(emp.id)
+    assert datetime.fromisoformat(saved.next_run_at or "") <= datetime.now(
+        UTC
+    ) + timedelta(days=7, minutes=1)
+
+    # 3. Invalid/non-positive minutes (0) falls back to 24h with empty reason
+    await ask_next_checkin(saved)
+    saved = hr.get_employee(emp.id)
+    assert datetime.fromisoformat(saved.next_run_at or "") >= datetime.now(
+        UTC
+    ) + timedelta(hours=23)
+    assert saved.next_run_reason == ""
+
+    # 4. Normal minutes + reason is persisted
+    await ask_next_checkin(saved)
+    saved = hr.get_employee(emp.id)
+    scheduled_at = saved.next_run_at
+    assert scheduled_at is not None
+    assert (
+        datetime.now(UTC) + timedelta(minutes=175)
+        <= datetime.fromisoformat(scheduled_at)
+        <= datetime.now(UTC) + timedelta(minutes=185)
+    )
+    assert saved.next_run_reason == "Check replies on today's post"
+
+    # 5. Regular user chat preserves the future self-scheduled reminder
+    await work.get_response(saved, [{"role": "user", "content": "Quick question"}])
+    after_chat = hr.get_employee(emp.id)
+    assert after_chat.next_run_at == scheduled_at
+    assert after_chat.next_run_reason == "Check replies on today's post"
+
+    # 6. Nudge passes the reminder reason in plain prose and resets next_run_at to None
+    await run_checkin(after_chat)
+    assert "Check replies on today's post" in captured_nudge_prompts[-1]
+    after_nudge = hr.get_employee(emp.id)
+    assert after_nudge.next_run_at is None
+    assert after_nudge.next_run_reason == ""

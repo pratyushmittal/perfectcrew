@@ -47,24 +47,24 @@
     <section class="stage" x-show="view === 'office' && officeLayout === 'scene'" :aria-label="currentScene().name">
       <img class="stage-bg" :src="'/static/scenes/' + currentScene().id + '.webp'" draggable="false" :alt="currentScene().name" />
 
-      <template x-for="item in sceneCast()" :key="item.person.id || item.person.label">
+      <template x-for="item in sceneCast()" :key="item.person.id">
         <button
           class="scene-actor"
           :class="{ upper: item.upper }"
           :style="item.style"
           :data-status="item.person.status || 'active'"
-          @click="item.person.id ? openEmployee(item.person) : goHire(item.person)"
-          :aria-label="item.person.id ? (item.person.name + ', ' + item.person.role_title) : ('Try ' + item.person.label)"
+          @click="openEmployee(item.person)"
+          :aria-label="item.person.name + ', ' + item.person.role_title"
         >
           <span class="scene-shadow"></span>
           <span class="scene-avatar" x-html="avatarHtml(item.person)"></span>
           <span class="map-label">
-            <i x-show="item.person.id"></i>
-            <span x-text="item.person.name || item.person.label"></span>
+            <i></i>
+            <span x-text="item.person.name"></span>
           </span>
           <span class="agent-detail">
-            <span x-text="item.person.id ? item.person.role_title : 'Starter role — click to hire'"></span>
-            <small x-text="item.person.id ? statusLabel(item.person.status) : 'Pre-filled job brief'"></small>
+            <span x-text="item.person.role_title"></span>
+            <small x-text="statusLabel(item.person.status)"></small>
           </span>
         </button>
       </template>
@@ -87,19 +87,19 @@
     <!-- 2. ROSTER VIEW -->
     <section class="roster" x-show="view === 'office' && officeLayout === 'roster'">
       <div class="roster-header">
-        <h1 x-text="employees.length ? 'Your crew' : 'Starter roles'"></h1>
+        <h1>Your crew</h1>
         <button class="btn btn-primary" @click="goHire()">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>
           <span>Hire an agent</span>
         </button>
       </div>
 
-      <div class="roster-toolbar">
+      <div class="roster-toolbar" x-show="employees.length">
         <label class="search">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg>
-          <input type="search" x-model="rosterQuery" aria-label="Search roster" :placeholder="employees.length ? 'Search by name, role or model' : 'Find a starter role'" />
+          <input type="search" x-model="rosterQuery" aria-label="Search roster" placeholder="Search by name, role or model" />
         </label>
-        <select x-show="employees.length" x-model="rosterStatus" aria-label="Agent status">
+        <select x-model="rosterStatus" aria-label="Agent status">
           <option value="">All statuses</option>
           <option value="active">Active</option>
           <option value="working">Working</option>
@@ -110,27 +110,32 @@
       </div>
 
       <div class="directory">
-        <template x-for="person in filteredDirectory()" :key="person.id || person.label">
+        <template x-for="person in filteredDirectory()" :key="person.id">
           <button
             class="member"
-            @click="person.id ? openEmployee(person) : goHire(person)"
-            :title="person.id ? (person.name + ' · ' + person.role_title + ' · ' + person.model_name) : person.label"
+            @click="openEmployee(person)"
+            :title="person.name + ' · ' + person.role_title + ' · ' + person.model_name"
           >
             <span class="member-avatar" x-html="avatarHtml(person, true)"></span>
             <span>
-              <strong x-text="person.name || person.label"></strong>
-              <span class="role" x-show="person.id" x-text="person.role_title"></span>
-              <span x-show="person.id" :class="statusPillClass(person.status)">
+              <strong x-text="person.name"></strong>
+              <span class="role" x-text="person.role_title"></span>
+              <span :class="statusPillClass(person.status)">
                 <i></i><span x-text="statusLabel(person.status)"></span>
-              </span>
-              <span x-show="!person.id" class="starter-link">
-                Use brief <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg>
               </span>
             </span>
           </button>
         </template>
 
-        <div class="empty-results" x-show="filteredDirectory().length === 0">
+        <div class="empty-results" x-show="employees.length === 0">
+          <p>No agents hired yet.</p>
+          <button class="btn btn-primary" @click="goHire()">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>
+            <span>Hire your first agent</span>
+          </button>
+        </div>
+
+        <div class="empty-results" x-show="employees.length > 0 && filteredDirectory().length === 0">
           <p>No matches in this view.</p>
           <button class="btn" @click="rosterQuery = ''; rosterStatus = ''">Clear filters</button>
         </div>
@@ -149,15 +154,6 @@
 
       <h1>Who do you need?</h1>
       <p class="intro">Each AI model will read your brief and pitch a plan for the role.</p>
-
-      <div class="starters">
-        <template x-for="s in starters" :key="s.label">
-          <button class="chip" :disabled="loading" @click="applyStarter(s)" :aria-pressed="brief.job_description === s.job_description">
-            <span class="chip-avatar" x-html="avatarHtml(s, true)"></span>
-            <span x-text="s.label"></span>
-          </button>
-        </template>
-      </div>
 
       <form class="form-stack" @submit.prevent="submitAudition()">
         <label>
@@ -509,19 +505,22 @@
                   <div>
                     <h3><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#clock-3"/></svg> Check-ins</h3>
                     <p class="meta" x-show="activeEmployee.last_run_at" x-text="'Last run ' + formatTime(activeEmployee.last_run_at)"></p>
-                    <p class="meta" x-show="activeEmployee.schedule_enabled && activeEmployee.next_run_at" x-text="'Next run ' + formatTime(activeEmployee.next_run_at)"></p>
+                    <p
+                      class="meta"
+                      x-show="activeEmployee.schedule_enabled && activeEmployee.next_run_at"
+                      x-text="'Next run ' + formatTime(activeEmployee.next_run_at) + (activeEmployee.next_run_reason ? ' — ' + activeEmployee.next_run_reason : '')"
+                    ></p>
+                    <p
+                      class="meta"
+                      x-show="activeEmployee.schedule_enabled && !activeEmployee.next_run_at"
+                    >Scheduling next check-in…</p>
                   </div>
                   <button class="btn btn-primary btn-sm" :disabled="activeEmployee.status === 'working' || sendingChat" @click="triggerManualCheckin()">
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>
                     <span>Run now</span>
                   </button>
                   <div class="schedule-row">
-                    <label><input type="checkbox" x-model="activeEmployee.schedule_enabled" @change="saveSchedule()" /> Automatic</label>
-                    <label>
-                      Every
-                      <input type="number" min="5" step="1" required x-model.number="activeEmployee.schedule_minutes" @change="if ($el.checkValidity()) saveSchedule(); else $el.reportValidity()" aria-label="Interval in minutes" />
-                      min
-                    </label>
+                    <label><input type="checkbox" x-model="activeEmployee.schedule_enabled" @change="saveSchedule()" /> Automatic check-ins</label>
                   </div>
                 </div>
 
