@@ -1,0 +1,705 @@
+"""End-to-end tests for Perfect Crew v1 POC."""
+
+from __future__ import annotations
+
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from callable_ai.responses import _get_response_tools_definition
+from fastapi.testclient import TestClient
+
+from perfectcrew import server
+from perfectcrew.core import ai_models, hr, tools, work
+from perfectcrew.core.config import Config, load_config, save_config
+from perfectcrew.core.hr import (
+    Employee,
+    EmployeePermissions,
+    GrantedDirectory,
+    GrantedMCPServer,
+)
+from perfectcrew.core.llm_calls.auditions import (
+    BrowserLoginRequest,
+    CandidatePitch,
+    DirectoryPermissionRequest,
+    MCPPermissionRequest,
+    PermissionsPlan,
+)
+
+
+@pytest.fixture
+def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "perfectcrew-home"
+    monkeypatch.setenv("PERFECTCREW_HOME", str(home))
+    monkeypatch.setattr(server, "_ENABLE_SCHEDULER", False)
+    save_config(
+        Config(
+            openrouter_api_key="sk-or-dummy-000000000000",
+            openai_api_key="",
+            about="Small indie studio building fast local-first tools.",
+        )
+    )
+    return home
+
+
+def test_static_ui_and_config_redaction(isolated_env: Path) -> None:
+    with TestClient(server.app) as client:
+        assert client.get("/api/health").json() == {"status": "ok"}
+
+        html = client.get("/")
+        assert html.status_code == 200
+        assert "Perfect Crew" in html.text
+        assert "/static/alpine.min.js" in html.text
+
+        alpine = client.get("/static/alpine.min.js")
+        assert alpine.status_code == 200
+        assert len(alpine.content) > 10_000
+
+        cfg_resp = client.get("/api/config").json()
+        assert cfg_resp["configured"]["openrouter"] is True
+        assert cfg_resp["configured"]["about"] is True
+        assert "indie studio" in cfg_resp["about"]
+        assert "000000000000" not in cfg_resp["openrouter_api_key"]
+        assert len(cfg_resp["models"]) == len(ai_models.AUDITION_MODELS)
+
+
+def test_full_hiring_permissions_day1_and_chat_flow(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_structured_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        text_format: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        assert instructions
+        if text_format is CandidatePitch:
+            assert "indie studio" in str(input[0].get("content", ""))
+            pitch = CandidatePitch(
+                employee_name="Maya" if "gpt" in ai_model.name else "Leo",
+                role_title="Security Officer 007",
+                pitch_points=[
+                    "I audit logs daily with structured scripts.",
+                    "I spot leaked secrets before deployment.",
+                    "I summarize risks in plain English with zero silent errors.",
+                ],
+                permissions=PermissionsPlan(
+                    summary="Grant me read access to your app repo and optionally connect GitHub MCP.",
+                    directories=[
+                        DirectoryPermissionRequest(
+                            id="app_repo",
+                            label="Application Repo",
+                            why_needed="Scan configs and logs for anomalies.",
+                            access_mode="read",
+                        )
+                    ],
+                    mcp_servers=[
+                        MCPPermissionRequest(
+                            id="github",
+                            name="GitHub",
+                            why_needed="Check open security alerts and PRs.",
+                            url="https://api.githubcopilot.com/mcp/",
+                            oauth=True,
+                        )
+                    ],
+                    browser_logins=[
+                        BrowserLoginRequest(
+                            id="x_twitter",
+                            name="X (Twitter)",
+                            url="https://x.com/login",
+                            why_needed="Post updates and monitor mentions via Chrome.",
+                        )
+                    ],
+                ),
+            )
+            # Simulate encrypted reasoning + assistant message appended by Responses API.
+            input.append(
+                {
+                    "type": "reasoning",
+                    "id": "rs_audition",
+                    "encrypted_content": "ENC_THINKING_BLOB",
+                    "summary": [],
+                }
+            )
+            input.append(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [
+                        {"type": "output_text", "text": pitch.model_dump_json()}
+                    ],
+                }
+            )
+            yield SimpleNamespace(output_parsed=pitch), 0.0042
+        else:
+            raise AssertionError(f"Unexpected text_format: {text_format}")
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        assert instructions and "Maya" in instructions
+        # Metadata keys saved in history.json are stripped before replaying back to the LLM.
+        for item in input:
+            assert "timestamp" not in item
+            assert "response_id" not in item
+            assert "usage" not in item
+        # Encrypted reasoning from Turn 1 stays intact across Day 1 and chat!
+        assert any(
+            item.get("type") == "reasoning"
+            and item.get("encrypted_content") == "ENC_THINKING_BLOB"
+            for item in input
+        )
+        tool_map = {getattr(t, "__name__", ""): t for t in tools}
+        if "run_shell_call" in tool_map:
+            cmd = (
+                "cat <<'EOF' > blog/2026-12-19.md\n"
+                "# Day 1 Security Audit\n\n"
+                "- Audited granted folder successfully.\n"
+                "- No exposed `.env` keys found.\n"
+                "EOF"
+            )
+            input.append(
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "run_shell_call",
+                    "arguments": json.dumps({"command": cmd}),
+                }
+            )
+            out = await tool_map["run_shell_call"](cmd, "write day 1 blog entry", 5)
+            input.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": out["content"],
+                }
+            )
+        reply = (
+            "Day 1 complete! I audited your folder and posted my Day 1 journal entry."
+        )
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield (
+            SimpleNamespace(
+                id="resp_day1",
+                output_text=reply,
+                usage={"input_tokens": 120, "output_tokens": 35},
+            ),
+            0.0055,
+        )
+
+    async def fake_connect_mcp(server: Any, employee_root: Path) -> list[str]:
+        return ["list_alerts", "get_repository"]
+
+    def fake_open_browser(
+        employee: Employee, *, url: str | None = None
+    ) -> dict[str, Any]:
+        employee.browser_port = 9229
+        hr.save_employee(employee)
+        return {"cdp_url": "http://127.0.0.1:9229", "profile_dir": "/tmp/chrome"}
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(
+        work, "_callable_get_structured_response", fake_get_structured_response
+    )
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+    monkeypatch.setattr("perfectcrew.server.connect_mcp_server", fake_connect_mcp)
+    monkeypatch.setattr("perfectcrew.server.open_employee_browser", fake_open_browser)
+
+    brief = {
+        "job_description": "Monitor logs and audit repos for security issues.",
+        "current_struggle": "Nobody reviews logs until incidents happen.",
+        "success_definition": "Daily log digest and urgent alerts.",
+    }
+
+    with TestClient(server.app) as client:
+        # 1. Audition creates candidate employees with live histories
+        audition_resp = client.post("/api/hire/audition", json=brief)
+        assert audition_resp.status_code == 200
+        candidates = audition_resp.json()["candidates"]
+        assert len(candidates) == len(ai_models.AUDITION_MODELS)
+        assert candidates[0]["pitch"]["employee_name"] == "Maya"
+        assert candidates[1]["pitch"]["employee_name"] == "Leo"
+
+        # Candidates don't clutter the office list before hiring
+        assert client.get("/api/employees").json()["employees"] == []
+
+        # 2. Hire first candidate -> discards unhired candidates & plans permissions on SAME history
+        hire_resp = client.post(
+            "/api/hire/select",
+            json={"employee_id": candidates[0]["id"]},
+        )
+        assert hire_resp.status_code == 200
+        emp = hire_resp.json()["employee"]
+        emp_id = emp["id"]
+        assert emp["name"] == "Maya"
+        assert emp["status"] == "onboarding"
+        assert len(emp["permissions"]["directories"]) == 1
+        assert len(emp["permissions"]["mcp_servers"]) == 1
+        assert len(emp["permissions"]["browser_logins"]) == 1
+        # Unhired candidates were removed from index.json and disk
+        assert len(hr.get_employees(include_candidates=True)) == 1
+        # Instructions live on employee.instructions, never duplicated in history.json
+        hired = hr.get_employee(emp_id)
+        assert all(item.get("role") != "system" for item in work.get_history(hired))
+
+        # 3. Grant directory & connect MCP
+        emp["permissions"]["directories"][0]["granted"] = True
+        emp["permissions"]["directories"][0]["path"] = str(isolated_env)
+        perm_resp = client.put(
+            f"/api/employees/{emp_id}/permissions",
+            json=emp["permissions"],
+        )
+        assert perm_resp.status_code == 200
+
+        mcp_resp = client.post(f"/api/employees/{emp_id}/mcp/github/connect")
+        assert mcp_resp.status_code == 200
+        assert mcp_resp.json()["connected"] is True
+        assert mcp_resp.json()["tools"] == ["list_alerts", "get_repository"]
+
+        # 3b. Open employee's isolated Chrome profile for the requested browser login
+        browser_resp = client.post(
+            f"/api/employees/{emp_id}/browser/open",
+            json={"login_id": "x_twitter"},
+        )
+        assert browser_resp.status_code == 200
+        browser_data = browser_resp.json()
+        assert browser_data["cdp_url"] == "http://127.0.0.1:9229"
+        assert browser_data["employee"]["browser_port"] == 9229
+        assert (
+            browser_data["employee"]["permissions"]["browser_logins"][0]["granted"]
+            is True
+        )
+
+        # 4. Run Day 1 synchronously & verify markdown blog entry in workspace/blog/
+        day1_resp = client.post(f"/api/employees/{emp_id}/day1?sync=true")
+        assert day1_resp.status_code == 200
+        day1_data = day1_resp.json()
+        assert day1_data["employee"]["status"] == "active"
+        assert len(day1_data["blog_entries"]) == 1
+        assert day1_data["blog_entries"][0]["filename"] == "2026-12-19.md"
+        assert day1_data["blog_entries"][0]["title"] == "Day 1 Security Audit"
+        hired_after_day1 = hr.get_employee(emp_id)
+        assert any(
+            "https://x.com/login" in str(item.get("content", ""))
+            for item in work.get_history(hired_after_day1)
+        )
+        shell_tool = next(
+            t
+            for t in work._build_employee_tools(hired_after_day1)
+            if getattr(t, "__name__", "") == "run_shell_call"
+        )
+        shell_defn = _get_response_tools_definition(shell_tool)
+        assert shell_defn["type"] == "function"
+        shell_desc = shell_defn["description"]
+        assert shell_desc and "http://127.0.0.1:9229" in shell_desc
+        assert str(isolated_env) in shell_desc
+
+        # 5. Chat follow-up & verify raw history is returned (with no system message stored)
+        chat_resp = client.post(
+            f"/api/employees/{emp_id}/chat",
+            json={"message": "Any updates?"},
+        )
+        assert chat_resp.status_code == 200
+        history = chat_resp.json()["history"]
+        assert len(history) >= 6
+        assert all(item.get("role") != "system" for item in history)
+        assert all("timestamp" in item for item in history)
+        assert any(
+            item.get("response_id") == "resp_day1"
+            and item.get("usage", {}).get("input_tokens") == 120
+            for item in history
+        )
+        assert any(item.get("type") == "function_call" for item in history)
+
+        # 6. Office list shows hired employee
+        office = client.get("/api/employees").json()["employees"]
+        assert len(office) == 1
+        assert office[0]["id"] == emp_id
+
+
+@pytest.mark.asyncio
+async def test_shell_tool_and_blog_entries(isolated_env: Path, tmp_path: Path) -> None:
+    ro_dir = tmp_path / "ro-data"
+    rw_dir = tmp_path / "rw-data"
+    ro_dir.mkdir()
+    rw_dir.mkdir()
+    (ro_dir / "note.txt").write_text("read-only-ok", encoding="utf-8")
+
+    emp = Employee(
+        id="test-emp",
+        model_name="openai/gpt-6.3-astra",
+        svg="<svg/>",
+        permissions=EmployeePermissions(
+            directories=[
+                GrantedDirectory(
+                    id="ro",
+                    label="RO",
+                    access_mode="read",
+                    path=str(ro_dir),
+                    granted=True,
+                ),
+                GrantedDirectory(
+                    id="rw",
+                    label="RW",
+                    access_mode="read_write",
+                    path=str(rw_dir),
+                    granted=True,
+                ),
+            ]
+        ),
+    )
+    workspace = emp.workspace_path
+
+    res = await tools.run_shell_call(
+        "echo hello-perfectcrew > hello.txt && cat hello.txt",
+        "write in workspace",
+        5,
+        employee=emp,
+    )
+    payload = json.loads(res["content"])
+    assert payload["exit_code"] == 0
+    assert "hello-perfectcrew" in payload["stdout"]
+
+    # Granted read-only directory: read succeeds, write is blocked by macOS Seatbelt
+    ro_read = json.loads(
+        (
+            await tools.run_shell_call(
+                f"cat {ro_dir}/note.txt", "read ro", 5, employee=emp
+            )
+        )["content"]
+    )
+    assert ro_read["exit_code"] == 0
+    assert "read-only-ok" in ro_read["stdout"]
+
+    ro_write = json.loads(
+        (
+            await tools.run_shell_call(
+                f"echo nope > {ro_dir}/blocked.txt", "write ro", 5, employee=emp
+            )
+        )["content"]
+    )
+    assert ro_write["exit_code"] != 0
+    assert not (ro_dir / "blocked.txt").exists()
+
+    # Granted read_write directory: write succeeds
+    rw_write = json.loads(
+        (
+            await tools.run_shell_call(
+                f"echo ok > {rw_dir}/allowed.txt", "write rw", 5, employee=emp
+            )
+        )["content"]
+    )
+    assert rw_write["exit_code"] == 0
+    assert (rw_dir / "allowed.txt").read_text(encoding="utf-8").strip() == "ok"
+
+    # Real $HOME is blocked from writes by the sandbox
+    home_write = json.loads(
+        (
+            await tools.run_shell_call(
+                f"touch {Path.home()}/.perfectcrew-sandbox-probe",
+                "probe home",
+                5,
+                employee=emp,
+            )
+        )["content"]
+    )
+    assert home_write["exit_code"] != 0
+
+    # load_image works on workspace & granted dirs, and blocks outside paths
+    png_bytes = b"\x89PNG\r\n\x1a\n"
+    (workspace / "shot.png").write_bytes(png_bytes)
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(png_bytes)
+
+    loaded = await tools.load_image("shot.png", employee=emp)
+    assert isinstance(loaded["content"], list)
+    assert loaded["content"][0]["type"] == "input_image"
+    assert loaded["content"][0]["image_url"].startswith("data:image/png;base64,")
+
+    blocked = await tools.load_image(str(outside), employee=emp)
+    assert "outside" in blocked["content"]
+
+    (workspace / "blog" / "2026-12-18.md").write_text(
+        "# Earlier Note\n\n- Old item\n", encoding="utf-8"
+    )
+    (workspace / "blog" / "2026-12-19.md").write_text(
+        "# Latest Note\n\n- Fresh discovery\n", encoding="utf-8"
+    )
+    entries = hr.get_blog_entries(emp)
+    assert [e["filename"] for e in entries] == ["2026-12-19.md", "2026-12-18.md"]
+    assert entries[0]["title"] == "Latest Note"
+
+
+def test_all_tools_compatible_with_callable_ai_schema(isolated_env: Path) -> None:
+    emp = Employee(
+        id="schema-emp",
+        model_name="openai/gpt-6.3-astra",
+        svg="<svg/>",
+        browser_port=9229,
+        permissions=EmployeePermissions(
+            mcp_servers=[
+                GrantedMCPServer(
+                    id="github",
+                    name="GitHub",
+                    url="https://api.githubcopilot.com/mcp/",
+                    enabled=True,
+                )
+            ]
+        ),
+    )
+
+    employee_tools = work._build_employee_tools(emp)
+    function_names = set()
+    hosted_types = set()
+    for tool in employee_tools:
+        defn = _get_response_tools_definition(tool)
+        if defn["type"] == "function":
+            function_names.add(defn["name"])
+            assert defn["strict"] is True
+        else:
+            hosted_types.add(defn["type"])
+
+    assert "web_search" in hosted_types
+    assert {
+        "run_shell_call",
+        "load_image",
+        "generate_image",
+        "open_browser",
+        "mcp_list_tools",
+        "mcp_call_tool",
+    }.issubset(function_names)
+
+
+def test_config_preserves_corrupted_file_and_permissions(isolated_env: Path) -> None:
+    cfg_file = isolated_env / "config.json"
+    assert (cfg_file.stat().st_mode & 0o777) == 0o600
+
+    bad_content = "{ invalid json"
+    cfg_file.write_text(bad_content, encoding="utf-8")
+    loaded = load_config()
+    assert loaded == Config()
+    assert cfg_file.read_text(encoding="utf-8") == bad_content
+
+
+def test_file_serving_blocks_prefix_traversal_and_missing_employee(
+    isolated_env: Path,
+) -> None:
+    emp = Employee(
+        id="stale-emp",
+        name="Maya",
+        role_title="Security Officer",
+        svg="<svg/>",
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    sibling = emp.dir_path / "workspace2"
+    sibling.mkdir(parents=True, exist_ok=True)
+    (sibling / "secret.txt").write_text("top-secret", encoding="utf-8")
+
+    with TestClient(server.app) as client:
+        detail = client.get("/api/employees/stale-emp").json()
+        assert detail["employee"]["status"] == "active"
+
+        traversal = client.get(
+            "/api/employees/stale-emp/files/../workspace2/secret.txt"
+        )
+        assert traversal.status_code == 404
+
+        ghost = client.get("/api/employees/does-not-exist/files/a.txt")
+        assert ghost.status_code == 404
+        assert not (isolated_env / "employees" / "does-not-exist").exists()
+
+
+def test_startup_resumes_interrupted_employee_when_scheduler_enabled(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resumed_calls: list[dict[str, Any]] = []
+
+    async def fake_get_response(
+        employee: Employee,
+        history: Any,
+        **kwargs: Any,
+    ) -> tuple[Any, float]:
+        resumed_calls.append({"employee_id": employee.id, "history": history, **kwargs})
+        return SimpleNamespace(output_text="Resumed."), 0.0
+
+    monkeypatch.setattr(server, "_ENABLE_SCHEDULER", True)
+    monkeypatch.setattr(server.scheduler, "start", lambda: None)
+
+    async def fake_stop() -> None:
+        return None
+
+    monkeypatch.setattr(server.scheduler, "stop", fake_stop)
+    monkeypatch.setattr(work, "get_response", fake_get_response)
+
+    emp = Employee(
+        id="interrupted-emp",
+        name="Maya",
+        role_title="Security Officer",
+        svg="<svg/>",
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+    )
+    hr.save_employee(emp)
+    # Pending user turn on disk with no assistant reply -> detected as interrupted mid-turn.
+    work.save_history(emp, [{"role": "user", "content": "Run a full audit."}])
+
+    with TestClient(server.app) as client:
+        assert client.get("/api/health").status_code == 200
+
+    assert len(resumed_calls) == 1
+    assert resumed_calls[0]["employee_id"] == "interrupted-emp"
+    assert "disconnected" in resumed_calls[0]["history"][-1]["content"].lower()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_triggers_daily_blog_update_after_work(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from perfectcrew.core import scheduler
+
+    calls: list[str] = []
+
+    async def fake_blog(employee: Employee) -> tuple[Any, float]:
+        calls.append(f"blog:{employee.id}")
+        return SimpleNamespace(output_text="Blog updated."), 0.0
+
+    async def fake_checkin(employee: Employee) -> tuple[Any, float]:
+        calls.append(f"checkin:{employee.id}")
+        return SimpleNamespace(output_text="Checked in."), 0.0
+
+    monkeypatch.setattr(scheduler, "run_update_blog", fake_blog)
+    monkeypatch.setattr(scheduler, "run_checkin", fake_checkin)
+
+    now = datetime.now(UTC)
+    emp = Employee(
+        id="blog-emp",
+        name="Maya",
+        role_title="Security Officer",
+        svg="<svg/>",
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+        last_run_at=(now - timedelta(hours=1)).isoformat(),
+        next_run_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    hr.save_employee(emp)
+
+    # Worked within 24h and no blog entry yet -> triggers update_blog
+    await scheduler._run_scheduled_employee("blog-emp")
+    assert calls == ["blog:blog-emp"]
+
+    # Once a fresh blog post exists -> next scheduled run triggers regular checkin
+    (emp.workspace_path / "blog" / "2026-12-19.md").write_text(
+        "# Day 1\n\nAll good.\n", encoding="utf-8"
+    )
+    await scheduler._run_scheduled_employee("blog-emp")
+    assert calls == ["blog:blog-emp", "checkin:blog-emp"]
+
+
+@pytest.mark.asyncio
+async def test_get_response_closes_dangling_tool_calls_before_replay(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_inputs: list[list[Any]] = []
+
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        captured_inputs.append(list(input))
+        reply = "Recovered cleanly."
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield SimpleNamespace(id="resp_rec", output_text=reply), 0.001
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+    emp = Employee(
+        id="crash-emp",
+        name="Maya",
+        role_title="Security Officer",
+        svg="<svg/>",
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    # Simulate crash right after a tool call was recorded, followed by a resume user turn.
+    dangling_history = cast(
+        Any,
+        [
+            {"role": "user", "content": "Check logs."},
+            {
+                "type": "function_call",
+                "call_id": "call_interrupted",
+                "name": "run_shell_call",
+                "arguments": '{"command": "ls"}',
+            },
+            {"role": "user", "content": "[Automated Resume]\nPlease continue."},
+        ],
+    )
+    await work.get_response(emp, dangling_history)
+
+    assert len(captured_inputs) == 1
+    sent = captured_inputs[0]
+    assert [item.get("type") or item.get("role") for item in sent] == [
+        "user",
+        "function_call",
+        "function_call_output",
+        "user",
+    ]
+    assert sent[2]["call_id"] == "call_interrupted"
+    assert "Interrupted" in sent[2]["output"]

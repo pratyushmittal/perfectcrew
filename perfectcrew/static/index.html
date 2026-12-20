@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Perfect Crew — Virtual Office</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/app.js"></script>
+  <script defer src="/static/alpine.min.js"></script>
+</head>
+<body>
+  <div class="app-shell" x-data="perfectCrewApp()" x-init="init()">
+    <!-- Topbar -->
+    <header class="topbar">
+      <div class="brand" @click="goOffice()">
+        <div class="brand-mark">PC</div>
+        <span class="brand-name">Perfect Crew</span>
+        <span class="brand-tag">Virtual Office</span>
+      </div>
+      <div class="topbar-actions">
+        <template x-if="workingCount() > 0">
+          <span class="pill pill-working">
+            <span class="dot dot-pulse"></span>
+            <span x-text="workingCount() + ' working'"></span>
+          </span>
+        </template>
+        <button class="btn btn-sm" @click="openSettings()">
+          <span class="dot" :style="(hasAnyApiKey() && hasAbout()) ? 'background:#047857' : 'background:#b45309'"></span>
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- Notices & errors -->
+      <template x-if="config && (!hasAnyApiKey() || !hasAbout())">
+        <div class="banner banner-warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <span x-show="!hasAnyApiKey()">Add an <strong>OpenRouter</strong> or <strong>OpenAI</strong> API key and tell candidates about your organisation to start hiring.</span>
+          <span x-show="hasAnyApiKey() && !hasAbout()">Add a short <strong>About Your Organisation</strong> note in Settings so candidates know who they're applying to work for.</span>
+          <button class="btn btn-sm" @click="openSettings()">Open Settings</button>
+        </div>
+      </template>
+
+      <template x-if="error">
+        <div class="banner banner-error" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <span x-text="error"></span>
+          <button class="btn btn-ghost btn-sm" @click="error = ''">Dismiss</button>
+        </div>
+      </template>
+
+      <template x-if="notice">
+        <div class="banner banner-ok" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <span x-text="notice"></span>
+          <button class="btn btn-ghost btn-sm" @click="notice = ''">Dismiss</button>
+        </div>
+      </template>
+
+      <!-- VIEW 1: VIRTUAL OFFICE -->
+      <section x-show="view === 'office'" x-cloak>
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Virtual Office</h1>
+            <p class="page-subtitle" x-text="employees.length ? employees.length + ' AI employee' + (employees.length === 1 ? '' : 's') + ' on your team' : 'Hire your first AI employee for a dedicated role.'"></p>
+          </div>
+        </div>
+
+        <div class="office-stage">
+          <template x-if="employees.length === 0">
+            <div class="office-empty">
+              <h2>Your office is quiet</h2>
+              <p>Describe a role, interview multiple AI models side-by-side, grant role-level MCP &amp; folder permissions, and let them get to work on your Mac.</p>
+              <div class="starter-chips" style="justify-content:center;">
+                <template x-for="s in starters" :key="s.label">
+                  <button class="chip" @click="applyStarter(s); goHire()" x-text="'+ Hire ' + s.label"></button>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="employees.length > 0">
+            <div class="office-grid">
+              <template x-for="emp in employees" :key="emp.id">
+                <div class="employee-card" @click="openEmployee(emp)">
+                  <div class="avatar-box" x-html="emp.svg"></div>
+                  <div class="emp-role" x-text="emp.role_title"></div>
+                  <div class="emp-name" x-text="emp.name + ' · ' + emp.model_name"></div>
+                  <span :class="statusPillClass(emp.status)">
+                    <span class="dot" :class="emp.status === 'working' ? 'dot-pulse' : ''"></span>
+                    <span x-text="emp.status === 'working' ? 'Working...' : (emp.status === 'onboarding' ? 'Finish setup' : (emp.status === 'error' ? 'Error' : 'Active'))"></span>
+                  </span>
+                </div>
+              </template>
+            </div>
+          </template>
+
+          <div class="office-footer">
+            <button class="btn btn-primary btn-lg" @click="goHire()">+ Add Employee</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: HIRE FORM (3 QUESTIONS) -->
+      <section x-show="view === 'hire'" x-cloak>
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Hire a New Employee</h1>
+            <p class="page-subtitle">Answer 3 quick questions — your configured models will pitch how they'd do the job.</p>
+          </div>
+          <button class="btn btn-ghost" @click="goOffice()">← Back to Office</button>
+        </div>
+
+        <div class="starter-chips">
+          <span style="font-size:12.5px;color:var(--ink-soft);align-self:center;">Try an example:</span>
+          <template x-for="s in starters" :key="s.label">
+            <button class="chip" @click="applyStarter(s)" x-text="s.label"></button>
+          </template>
+        </div>
+
+        <div class="card">
+          <form class="form-stack" @submit.prevent="submitAudition()">
+            <div class="field">
+              <label>Task you are looking to hire for</label>
+              <span class="field-hint">What role or responsibility should this AI employee own?</span>
+              <textarea x-model="brief.job_description" placeholder="e.g. Social media manager to manage our X account, draft posts, reply to relevant threads, and create visuals..."></textarea>
+            </div>
+
+            <div class="field">
+              <label>Your struggles</label>
+              <span class="field-hint">What's painful, slow, or getting dropped right now?</span>
+              <textarea x-model="brief.current_struggle" placeholder="e.g. We rarely post consistently and don't have time to monitor replies or trends daily..."></textarea>
+            </div>
+
+            <div class="field">
+              <label>Your expectations / how will you define success</label>
+              <span class="field-hint">What does a great job look like after Day 1 and over time?</span>
+              <textarea x-model="brief.success_definition" placeholder="e.g. Reach 10k followers, daily high-signal drafts ready for review, active engagement in our niche..."></textarea>
+            </div>
+
+            <div style="display:flex;justify-content:flex-end;gap:10px;padding-top:4px;">
+              <button type="button" class="btn" @click="goOffice()">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-lg" :disabled="loading">
+                <span x-show="loading" class="spinner"></span>
+                <span x-text="loading ? busyText : 'Interview Candidates →'"></span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- VIEW 3: CANDIDATE OPTIONS -->
+      <section x-show="view === 'candidates'" x-cloak>
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Meet Your Candidates</h1>
+            <p class="page-subtitle">Pick the candidate whose approach fits best — their model becomes this employee's brain.</p>
+          </div>
+          <button class="btn btn-ghost" @click="view = 'hire'">← Edit Job Brief</button>
+        </div>
+
+        <div class="candidate-list">
+          <template x-for="cand in candidates" :key="cand.id">
+            <div class="candidate-card">
+              <div class="candidate-left">
+                <div class="avatar-box" x-html="cand.svg"></div>
+                <div class="emp-role" x-text="cand.pitch ? cand.pitch.employee_name : cand.model_name"></div>
+                <div class="emp-name" style="margin-bottom:2px;" x-text="cand.pitch ? cand.pitch.role_title : 'Unavailable'"></div>
+                <div class="candidate-model" x-text="cand.model_name"></div>
+              </div>
+
+              <div>
+                <template x-if="!cand.pitch && cand.last_error">
+                  <div class="banner banner-error" style="margin:0;" x-text="cand.last_error"></div>
+                </template>
+                <template x-if="cand.pitch">
+                  <div>
+                    <div class="candidate-section-title">How I'd approach it &amp; value I'll bring</div>
+                    <ul class="candidate-bullets" style="margin-bottom:0;">
+                      <template x-for="(b, idx) in cand.pitch.pitch_points" :key="idx">
+                        <li x-text="b"></li>
+                      </template>
+                    </ul>
+                    <template x-if="(cand.permissions?.mcp_servers?.length || 0) + (cand.permissions?.browser_logins?.length || 0) + (cand.permissions?.directories?.length || 0) > 0">
+                      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;">
+                        <template x-for="m in (cand.permissions?.mcp_servers || [])" :key="'m-' + m.id">
+                          <span class="pill" x-text="'MCP: ' + m.name"></span>
+                        </template>
+                        <template x-for="b in (cand.permissions?.browser_logins || [])" :key="'b-' + b.id">
+                          <span class="pill" x-text="'Browser: ' + b.name"></span>
+                        </template>
+                        <template x-for="d in (cand.permissions?.directories || [])" :key="'d-' + d.id">
+                          <span class="pill" x-text="'Folder: ' + d.label"></span>
+                        </template>
+                      </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+
+              <div class="candidate-actions">
+                <button
+                  class="btn btn-primary"
+                  :disabled="!cand.pitch || hiringCandidateId !== null"
+                  @click="hireCandidate(cand)"
+                >
+                  <span x-show="hiringCandidateId === cand.id" class="spinner"></span>
+                  <span x-text="hiringCandidateId === cand.id ? 'Onboarding...' : 'HIRE'"></span>
+                </button>
+                <template x-if="cand.total_cost_usd > 0">
+                  <span style="font-size:11.5px;color:var(--ink-soft);" x-text="'$' + cand.total_cost_usd.toFixed(4)"></span>
+                </template>
+              </div>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <!-- VIEW 4: PERMISSIONS -->
+      <section x-show="view === 'permissions' && activeEmployee" x-cloak>
+        <div class="page-header">
+          <div style="display:flex;align-items:center;gap:14px;">
+            <div class="avatar-sm" x-html="activeEmployee?.svg"></div>
+            <div>
+              <h1 class="page-title" x-text="'Permissions for ' + (activeEmployee?.name || '')"></h1>
+              <p class="page-subtitle" x-text="activeEmployee?.permissions?.summary || 'Connect MCP servers, sign into websites, and grant local directories for this role.'"></p>
+            </div>
+          </div>
+          <button class="btn btn-ghost" @click="activeEmployee?.status !== 'onboarding' ? (view = 'employee') : goOffice()">← Back</button>
+        </div>
+
+        <!-- MCP Connections -->
+        <div class="perm-group">
+          <div class="perm-group-header">
+            <h2 class="perm-group-title">MCP Connections</h2>
+            <button class="btn btn-sm" @click="showAddMcp = !showAddMcp">+ Add Custom MCP</button>
+          </div>
+
+          <template x-if="showAddMcp">
+            <div class="perm-row" style="background:var(--bg);">
+              <div style="margin-bottom:10px;">
+                <input type="text" x-model="newMcp.name" placeholder="Server name (e.g. GitHub)" />
+              </div>
+              <div style="display:flex;gap:10px;align-items:center;">
+                <input type="text" x-model="newMcp.url" placeholder="https://mcp.example.com/mcp" />
+                <label style="white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:13px;">
+                  <input type="checkbox" x-model="newMcp.oauth" style="width:auto;" /> OAuth
+                </label>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="btn btn-sm btn-ghost" @click="showAddMcp = false">Cancel</button>
+                <button class="btn btn-sm btn-primary" @click="addCustomMcp()">Add MCP</button>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="(activeEmployee?.permissions?.mcp_servers || []).length === 0">
+            <div class="card" style="color:var(--ink-soft);font-size:13.5px;">No MCP servers requested. You can still add one manually above.</div>
+          </template>
+
+          <template x-for="srv in (activeEmployee?.permissions?.mcp_servers || [])" :key="srv.id">
+            <div class="perm-row">
+              <div class="perm-row-top">
+                <div class="perm-meta">
+                  <div class="perm-name">
+                    <span x-text="srv.name"></span>
+                    <span class="pill" x-text="srv.oauth ? 'Remote MCP · OAuth' : 'Remote MCP'"></span>
+                    <template x-if="srv.connected">
+                      <span class="pill pill-ready" x-text="'✓ Connected (' + srv.discovered_tools.length + ' tools)'"></span>
+                    </template>
+                  </div>
+                  <p class="perm-why" x-text="srv.why_needed"></p>
+                </div>
+                <button
+                  class="btn"
+                  :class="srv.connected ? '' : 'btn-primary'"
+                  :disabled="connectingMcpId === srv.id"
+                  @click="connectMcp(srv)"
+                >
+                  <span x-show="connectingMcpId === srv.id" class="spinner" :class="srv.connected ? 'spinner-dark' : ''"></span>
+                  <span x-text="connectingMcpId === srv.id ? 'Connecting...' : (srv.connected ? 'Reconnect' : 'Connect')"></span>
+                </button>
+              </div>
+
+              <div class="perm-controls">
+                <input type="text" x-model="srv.url" placeholder="Remote MCP URL (https://...)" />
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;">
+                  <input type="checkbox" x-model="srv.oauth" style="width:auto;" /> OAuth Login
+                </label>
+              </div>
+
+              <template x-if="srv.last_error">
+                <div class="banner banner-error" style="margin:10px 0 0;" x-text="srv.last_error"></div>
+              </template>
+            </div>
+          </template>
+        </div>
+
+        <!-- Browser Logins -->
+        <div class="perm-group">
+          <div class="perm-group-header">
+            <h2 class="perm-group-title">Browser Logins</h2>
+            <button class="btn btn-sm" @click="showAddBrowser = !showAddBrowser">+ Add Website</button>
+          </div>
+
+          <template x-if="showAddBrowser">
+            <div class="perm-row" style="background:var(--bg);">
+              <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px;">
+                <input type="text" x-model="newBrowser.name" placeholder="Site name (e.g. X / Twitter)" />
+                <input type="text" x-model="newBrowser.url" placeholder="https://x.com/login" />
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="btn btn-sm btn-ghost" @click="showAddBrowser = false">Cancel</button>
+                <button class="btn btn-sm btn-primary" @click="addCustomBrowserLogin()">Add Website</button>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="(activeEmployee?.permissions?.browser_logins || []).length === 0">
+            <div class="card" style="color:var(--ink-soft);font-size:13.5px;">No browser logins requested. You can still add a website above to sign in with this employee's isolated Chrome profile.</div>
+          </template>
+
+          <template x-for="login in (activeEmployee?.permissions?.browser_logins || [])" :key="login.id">
+            <div class="perm-row">
+              <div class="perm-row-top">
+                <div class="perm-meta">
+                  <div class="perm-name">
+                    <span x-text="login.name"></span>
+                    <span class="pill">Isolated Chrome Profile</span>
+                    <template x-if="login.granted">
+                      <span class="pill pill-ready">✓ Granted</span>
+                    </template>
+                  </div>
+                  <p class="perm-why" x-text="login.why_needed"></p>
+                </div>
+                <button
+                  class="btn"
+                  :class="login.granted ? '' : 'btn-primary'"
+                  :disabled="openingBrowserId === login.id"
+                  @click="openBrowserForLogin(login)"
+                >
+                  <span x-show="openingBrowserId === login.id" class="spinner" :class="login.granted ? 'spinner-dark' : ''"></span>
+                  <span x-text="openingBrowserId === login.id ? 'Opening...' : (login.granted ? 'Reopen Browser' : 'Open & Log In')"></span>
+                </button>
+              </div>
+              <div class="perm-controls">
+                <input type="text" x-model="login.url" placeholder="https://..." />
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;">
+                  <input type="checkbox" x-model="login.granted" style="width:auto;" /> Logged in
+                </label>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- Local Directories -->
+        <div class="perm-group">
+          <div class="perm-group-header">
+            <h2 class="perm-group-title">Local Folders &amp; Repos</h2>
+            <button class="btn btn-sm" @click="showAddDir = !showAddDir">+ Add Folder</button>
+          </div>
+
+          <template x-if="showAddDir">
+            <div class="perm-row" style="background:var(--bg);">
+              <div style="display:grid;grid-template-columns:1fr 1.5fr 130px;gap:8px;">
+                <input type="text" x-model="newDir.label" placeholder="Label (e.g. App Repo)" />
+                <input type="text" x-model="newDir.path" placeholder="/Users/.../myproject" />
+                <select x-model="newDir.access_mode">
+                  <option value="read">Read only</option>
+                  <option value="read_write">Read &amp; Write</option>
+                </select>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+                <button class="btn btn-sm btn-ghost" @click="showAddDir = false">Cancel</button>
+                <button class="btn btn-sm btn-primary" @click="addCustomDir()">Add Folder</button>
+              </div>
+            </div>
+          </template>
+
+          <template x-if="(activeEmployee?.permissions?.directories || []).length === 0">
+            <div class="card" style="color:var(--ink-soft);font-size:13.5px;">No local directories requested. Your employee still has their own private workspace folder.</div>
+          </template>
+
+          <template x-for="dir in (activeEmployee?.permissions?.directories || [])" :key="dir.id">
+            <div class="perm-row">
+              <div class="perm-row-top">
+                <div class="perm-meta">
+                  <div class="perm-name">
+                    <span x-text="dir.label"></span>
+                    <span class="pill" x-text="dir.access_mode === 'read_write' ? 'Read & Write' : 'Read Only'"></span>
+                    <template x-if="dir.granted && dir.path">
+                      <span class="pill pill-ready">✓ Granted</span>
+                    </template>
+                  </div>
+                  <p class="perm-why" x-text="dir.why_needed"></p>
+                </div>
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;">
+                  <input type="checkbox" x-model="dir.granted" style="width:auto;" /> Grant
+                </label>
+              </div>
+              <div class="perm-controls">
+                <input type="text" x-model="dir.path" @input="if (dir.path.trim()) dir.granted = true" placeholder="/path/to/folder" />
+                <button class="btn" @click="chooseFolderFor(dir)">Choose Folder</button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:12px;border-top:1px solid var(--border);">
+          <button class="btn" @click="savePermissions(false)">Save Permissions</button>
+          <template x-if="activeEmployee?.status === 'onboarding'">
+            <button class="btn btn-primary btn-lg" :disabled="loading" @click="startDay1()">
+              <span x-show="loading" class="spinner"></span>
+              <span x-text="loading ? busyText : 'Start Day 1 →'"></span>
+            </button>
+          </template>
+          <template x-if="activeEmployee?.status !== 'onboarding'">
+            <button class="btn btn-primary" @click="savePermissions(true); view = 'employee'">Done → Back to Employee</button>
+          </template>
+        </div>
+      </section>
+
+      <!-- VIEW 5: EMPLOYEE DETAIL (DAILY CHECK IN + IMPORTANT + TALK) -->
+      <section x-show="view === 'employee' && activeEmployee" x-cloak>
+        <div class="page-header">
+          <button class="btn btn-ghost" @click="goOffice()">← Back to Office</button>
+          <span :class="statusPillClass(activeEmployee?.status)">
+            <span class="dot" :class="activeEmployee?.status === 'working' ? 'dot-pulse' : ''"></span>
+            <span x-text="activeEmployee?.status === 'working' ? 'Working...' : (activeEmployee?.status === 'error' ? (activeEmployee?.last_error || 'Error') : (activeEmployee?.status === 'onboarding' ? 'Finish setup' : 'Ready'))"></span>
+          </span>
+        </div>
+
+        <div class="detail-layout">
+          <!-- Left Sidebar (IMG_1474 left) -->
+          <aside class="detail-sidebar">
+            <div class="avatar-box avatar-lg" x-html="activeEmployee?.svg"></div>
+            <div>
+              <div class="emp-role" style="font-size:18px;" x-text="activeEmployee?.name"></div>
+              <div class="emp-name" style="margin-bottom:4px;" x-text="activeEmployee?.role_title"></div>
+              <div class="candidate-model" x-text="activeEmployee?.model_name + ' · $' + (activeEmployee?.total_cost_usd || 0).toFixed(4)"></div>
+            </div>
+
+            <div class="sidebar-actions">
+              <button
+                class="btn btn-primary"
+                @click="detailTab = (detailTab === 'chat' ? 'blog' : 'chat'); if (detailTab === 'chat') $nextTick(() => scrollChatBottom())"
+                x-text="detailTab === 'chat' ? 'View Journal' : 'Talk'"
+              ></button>
+              <button class="btn" @click="openActiveWorkspace()">Open Workspace</button>
+              <template x-if="activeEmployee?.browser_port || (activeEmployee?.permissions?.browser_logins || []).length > 0">
+                <button class="btn" :disabled="openingBrowserId === 'sidebar'" @click="openActiveBrowser()">
+                  <span x-text="openingBrowserId === 'sidebar' ? 'Opening...' : 'Open Browser'"></span>
+                </button>
+              </template>
+              <button class="btn" :disabled="activeEmployee?.status === 'working'" @click="triggerManualCheckin()">
+                Run Check-In Now
+              </button>
+              <button class="btn" @click="openPermissionsForActive()">Permissions</button>
+            </div>
+
+            <div class="schedule-box">
+              <div style="font-weight:600;color:var(--ink);">Self-Trigger Schedule</div>
+              <div class="schedule-row">
+                <label style="display:flex;align-items:center;gap:6px;">
+                  <input type="checkbox" x-model="activeEmployee.schedule_enabled" @change="saveSchedule()" style="width:auto;" />
+                  Auto check-in
+                </label>
+              </div>
+              <div class="schedule-row">
+                <span>Every (mins):</span>
+                <input
+                  type="number"
+                  min="5"
+                  step="5"
+                  style="width:78px;padding:4px 8px;"
+                  x-model.number="activeEmployee.schedule_minutes"
+                  @change="saveSchedule()"
+                />
+              </div>
+              <div style="margin-top:8px;font-size:11.5px;color:var(--ink-soft);" x-show="activeEmployee?.last_run_at">
+                Last run: <span x-text="formatTime(activeEmployee?.last_run_at)"></span>
+              </div>
+            </div>
+
+            <button class="btn btn-danger btn-sm" style="width:100%;margin-top:8px;" @click="removeActiveEmployee()">
+              Remove Employee
+            </button>
+          </aside>
+
+          <!-- Right Main Area -->
+          <div class="detail-main">
+            <!-- Journal / Blog Entries -->
+            <template x-if="detailTab === 'blog'">
+              <div class="detail-main">
+                <template x-if="activeBlogEntries.length === 0">
+                  <div class="checkin-card">
+                    <h3><span>Journal</span></h3>
+                    <p style="color:var(--ink-soft);margin:0 0 12px;">
+                      No journal entries in <code>blog/</code> yet. Trigger a check-in or talk to
+                      <span x-text="activeEmployee?.name"></span> to get their first update.
+                    </p>
+                    <button class="btn btn-sm" @click="openActiveWorkspace()">Open Workspace Folder</button>
+                  </div>
+                </template>
+
+                <template x-for="entry in activeBlogEntries" :key="entry.filename">
+                  <article class="checkin-card blog-entry">
+                    <div class="blog-meta">
+                      <span class="pill" x-text="entry.filename"></span>
+                      <span style="font-size:12px;color:var(--ink-soft);" x-text="formatTime(entry.updated_at)"></span>
+                    </div>
+                    <div class="blog-body" x-html="renderMd(entry.content)"></div>
+                  </article>
+                </template>
+              </div>
+            </template>
+
+            <!-- Talk / Chat History -->
+            <template x-if="detailTab === 'chat'">
+              <div class="chat-panel">
+                <div class="chat-header">
+                  <strong x-text="'Chat with ' + (activeEmployee?.name || '')"></strong>
+                  <span style="font-size:12px;color:var(--ink-soft);" x-text="activeMessages.length + ' entries'"></span>
+                </div>
+                <div class="chat-feed" id="chat-feed">
+                  <template x-for="m in activeMessages" :key="m.id">
+                    <div>
+                      <template x-if="m.role === 'user'">
+                        <div style="display:flex;justify-content:flex-end;">
+                          <div class="msg msg-user" x-text="m.content"></div>
+                        </div>
+                      </template>
+                      <template x-if="m.role === 'assistant'">
+                        <div style="display:flex;justify-content:flex-start;">
+                          <div class="msg msg-assistant" x-html="renderMd(m.content)"></div>
+                        </div>
+                      </template>
+                      <template x-if="m.role === 'tool'">
+                        <details class="msg-tool">
+                          <summary x-text="'Tool: ' + (m.tool_name || 'call')"></summary>
+                          <pre x-text="m.content"></pre>
+                        </details>
+                      </template>
+                      <template x-if="m.role === 'system'">
+                        <div style="display:flex;justify-content:center;">
+                          <div class="msg-system" x-text="m.content"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                  <template x-if="sendingChat">
+                    <div class="msg msg-assistant" style="display:flex;align-items:center;gap:8px;color:var(--ink-muted);">
+                      <span class="spinner spinner-dark"></span>
+                      <span x-text="(activeEmployee?.name || 'Employee') + ' is working...'"></span>
+                    </div>
+                  </template>
+                </div>
+                <form class="chat-composer" @submit.prevent="sendChat()">
+                  <textarea
+                    x-model="chatInput"
+                    :disabled="sendingChat || activeEmployee?.status === 'working'"
+                    :placeholder="activeEmployee?.status === 'working' ? ((activeEmployee?.name || 'Employee') + ' is working...') : ('Message ' + (activeEmployee?.name || 'employee') + '...')"
+                    @keydown.enter.exact.prevent="sendChat()"
+                  ></textarea>
+                  <button type="submit" class="btn btn-primary" :disabled="sendingChat || activeEmployee?.status === 'working' || !chatInput.trim()">Send</button>
+                </form>
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- SETTINGS MODAL -->
+    <div class="modal-backdrop" x-show="settingsOpen" x-cloak @click.self="settingsOpen = false">
+      <div class="modal" style="max-width:540px;">
+        <div class="modal-header">
+          <h2>Settings</h2>
+          <button class="btn btn-ghost btn-sm" @click="settingsOpen = false">✕</button>
+        </div>
+
+        <div class="form-stack">
+          <div class="field">
+            <label>
+              About Your Organisation
+              <span x-show="config?.configured?.about" class="pill pill-ready" style="margin-left:6px;">Ready</span>
+            </label>
+            <span class="field-hint">Shared with every candidate and hired employee so they know who you are and what you're building.</span>
+            <textarea
+              x-model="settingsDraft.about"
+              placeholder="e.g. We are a small indie studio building web tools for retail investors. We value simplicity, speed, and crisp communication."
+            ></textarea>
+          </div>
+
+          <div class="field">
+            <label>
+              OpenRouter API Key
+              <span x-show="config?.configured?.openrouter" class="pill pill-ready" style="margin-left:6px;">Ready</span>
+            </label>
+            <input type="password" x-model="settingsDraft.openrouterKey" placeholder="sk-or-v1-... (or OPENROUTER_API_KEY env)" />
+          </div>
+
+          <div class="field">
+            <label>
+              OpenAI API Key (optional)
+              <span x-show="config?.configured?.openai" class="pill pill-ready" style="margin-left:6px;">Ready</span>
+            </label>
+            <input type="password" x-model="settingsDraft.openaiKey" placeholder="sk-... (optional; uses OpenAI directly for image generation)" />
+          </div>
+
+          <div class="field" x-show="(config?.models || []).length > 0">
+            <label style="font-size:12.5px;color:var(--ink-muted);">Active Audition Models (configured in <code>core/ai_models.py</code>)</label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+              <template x-for="modelName in (config?.models || [])" :key="modelName">
+                <span class="pill" x-text="modelName"></span>
+              </template>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid var(--border);">
+            <button type="button" class="btn" @click="settingsOpen = false">Cancel</button>
+            <button type="button" class="btn btn-primary" :disabled="savingSettings" @click="saveSettings()">
+              <span x-text="savingSettings ? 'Saving...' : 'Save Settings'"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
