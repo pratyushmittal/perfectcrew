@@ -12,7 +12,7 @@ from openai.types.responses import ParsedResponse
 from pydantic import BaseModel, Field
 
 from perfectcrew.core import ai_models, hr, work
-from perfectcrew.core.avatars import get_avatar_svg
+from perfectcrew.core.avatars import choose_avatars
 from perfectcrew.core.config import load_config
 from perfectcrew.core.hr import (
     EmployeePermissions,
@@ -144,12 +144,12 @@ async def _audition_candidate(
     brief: JobBrief,
     about: str,
     model_name: str,
-    avatar_index: int,
+    avatar_id: int,
     batch_id: str,
 ) -> dict[str, Any]:
     employee = hr.create_employee(
         model_name=model_name,
-        svg=get_avatar_svg(avatar_index),
+        avatar_id=avatar_id,
         audition_batch_id=batch_id,
     )
     employee.instructions = _CANDIDATE_INSTRUCTIONS
@@ -191,14 +191,18 @@ async def audition_candidates(brief: JobBrief) -> list[dict[str, Any]]:
     # Discard stale unhired candidates from any previous abandoned audition.
     hr.cleanup_candidates()
     batch_id = uuid4().hex[:8]
+    avatar_ids = choose_avatars(
+        (emp.avatar_id for emp in hr.get_employees()),
+        len(ai_models.AUDITION_MODELS),
+    )
     tasks = [
         _audition_candidate(
             brief=brief,
             about=about,
             model_name=model.name,
-            avatar_index=idx,
+            avatar_id=avatar_id,
             batch_id=batch_id,
         )
-        for idx, model in enumerate(ai_models.AUDITION_MODELS)
+        for model, avatar_id in zip(ai_models.AUDITION_MODELS, avatar_ids, strict=True)
     ]
     return list(await asyncio.gather(*tasks))

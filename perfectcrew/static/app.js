@@ -159,9 +159,49 @@ function renderMarkdownHtml(text, employeeId) {
   return htmlParts.join("");
 }
 
+const SCENES = [
+  {
+    id: "loft",
+    name: "Office",
+    spots: [
+      [39, 53], [62, 59], [28, 41], [52, 74], [33, 66], [70, 44],
+      [53, 36], [36, 44], [76, 58], [46, 61], [25, 55], [43, 79],
+      [56, 54], [63, 40], [50, 46], [60, 71],
+    ],
+  },
+  {
+    id: "cove",
+    name: "Beach",
+    spots: [
+      [39, 56], [55, 40], [26, 44], [58, 69], [33, 75], [68, 30],
+      [47, 36], [65, 50], [24, 65], [49, 78], [32, 49], [58, 53],
+      [21, 53], [39, 38], [45, 48], [45, 66],
+    ],
+  },
+  {
+    id: "grove",
+    name: "Woods",
+    spots: [
+      [43, 58], [66, 42], [27, 43], [72, 57], [36, 77], [49, 33],
+      [26, 64], [55, 70], [80, 41], [37, 39], [56, 50], [18, 48],
+      [34, 53], [50, 47], [45, 73], [63, 61],
+    ],
+  },
+  {
+    id: "square",
+    name: "Piazza",
+    spots: [
+      [44, 64], [63, 53], [29, 54], [69, 68], [36, 78], [78, 45],
+      [52, 78], [24, 67], [47, 45], [60, 65], [68, 80], [39, 52],
+      [54, 52], [74, 55], [34, 65], [63, 41],
+    ],
+  },
+];
+
 const STARTER_BRIEFS = [
   {
     label: "Security Officer",
+    avatar_id: 0,
     job_description:
       "Monitor our local application and server logs, audit repository configs for exposed secrets or misconfigurations, and keep security hygiene tight.",
     current_struggle:
@@ -171,6 +211,7 @@ const STARTER_BRIEFS = [
   },
   {
     label: "Social Media Manager",
+    avatar_id: 2,
     job_description:
       "Grow our X (Twitter) presence toward 10,000 followers by drafting engaging posts, researching trending conversations to reply to, and creating visuals.",
     current_struggle:
@@ -180,6 +221,7 @@ const STARTER_BRIEFS = [
   },
   {
     label: "Finance Officer",
+    avatar_id: 3,
     job_description:
       "Track expenses, subscriptions, invoices, and burn rate from our exported statements and financial folders.",
     current_struggle:
@@ -190,23 +232,31 @@ const STARTER_BRIEFS = [
 ];
 
 function perfectCrewApp() {
+  const savedScene = localStorage.getItem("perfectcrew.scene");
+  const initialScene = SCENES.some((s) => s.id === savedScene) ? savedScene : "loft";
+  const savedLayout = localStorage.getItem("perfectcrew.layout") === "roster" ? "roster" : "scene";
+
   return {
     view: "office", // office | hire | candidates | permissions | employee
+    officeLayout: savedLayout, // scene | roster
+    scenes: SCENES,
+    sceneId: initialScene,
+    rosterQuery: "",
+    rosterStatus: "",
     detailTab: "blog", // blog | chat
 
     loading: false,
-    busyText: "",
     error: "",
     notice: "",
 
     config: null,
-    settingsOpen: false,
     settingsDraft: {
       openrouterKey: "",
       openaiKey: "",
       about: "",
     },
     savingSettings: false,
+    savingAvatar: false,
 
     employees: [],
     pollTimer: null,
@@ -222,7 +272,6 @@ function perfectCrewApp() {
 
     activeEmployee: null,
     activeBlogEntries: [],
-    activeWorkspacePath: "",
     activeMessages: [],
     connectingMcpId: null,
     openingBrowserId: null,
@@ -239,6 +288,106 @@ function perfectCrewApp() {
     async init() {
       await Promise.all([this.loadConfig(), this.loadEmployees()]);
       this.pollTimer = setInterval(() => this.pollBackground(), 4000);
+    },
+
+    currentScene() {
+      return this.scenes.find((s) => s.id === this.sceneId) || this.scenes[0];
+    },
+
+    stepScene(delta) {
+      const idx = this.scenes.findIndex((s) => s.id === this.sceneId);
+      const next = (idx + delta + this.scenes.length) % this.scenes.length;
+      this.sceneId = this.scenes[next].id;
+      localStorage.setItem("perfectcrew.scene", this.sceneId);
+    },
+
+    setOfficeLayout(layout) {
+      this.officeLayout = layout;
+      localStorage.setItem("perfectcrew.layout", layout);
+    },
+
+    sceneCast() {
+      const spots = this.currentScene().spots;
+      const people = this.employees.length ? this.employees : this.starters;
+      return people.map((person, idx) => {
+        const [x, y] = spots[idx % spots.length];
+        return {
+          person,
+          upper: y < 40,
+          style: `left:${x}%;top:${y}%;z-index:${Math.round(y)}`,
+        };
+      });
+    },
+
+    filteredDirectory() {
+      const q = this.rosterQuery.trim().toLowerCase();
+      if (!this.employees.length) {
+        return this.starters.filter((s) => !q || s.label.toLowerCase().includes(q));
+      }
+      return this.employees.filter((emp) => {
+        if (this.rosterStatus && emp.status !== this.rosterStatus) return false;
+        if (!q) return true;
+        return [emp.name, emp.role_title, emp.model_name]
+          .some((val) => String(val || "").toLowerCase().includes(q));
+      });
+    },
+
+    rosterSummary() {
+      const shown = this.filteredDirectory().length;
+      if (!this.employees.length) {
+        return `${shown} starter role${shown === 1 ? "" : "s"}`;
+      }
+      const total = this.employees.length;
+      return shown === total
+        ? `${total} agent${total === 1 ? "" : "s"}`
+        : `${shown} of ${total} agents`;
+    },
+
+    avatarHtml(person, closeUp = false) {
+      if (!person) return "";
+      return window.renderAvatar(person.avatar_id || 0, person.status || "active", closeUp);
+    },
+
+    avatarLabels() {
+      return window.AVATAR_LABELS || [];
+    },
+
+    openAvatarPicker() {
+      if (!this.activeEmployee) return;
+      this.$refs.picker?.showModal();
+    },
+
+    async saveAvatar(avatarId) {
+      if (!this.activeEmployee || this.savingAvatar) return;
+      this.savingAvatar = true;
+      try {
+        const data = await this.api(`/api/employees/${this.activeEmployee.id}/avatar`, {
+          method: "PATCH",
+          body: JSON.stringify({ avatar_id: avatarId }),
+        });
+        this.activeEmployee = data.employee;
+        this.$refs.picker?.close();
+        await this.loadEmployees();
+      } catch (err) {
+        this.error = err.message;
+      } finally {
+        this.savingAvatar = false;
+      }
+    },
+
+    modelAndCost(person) {
+      if (!person) return "";
+      const cost = Number(person.total_cost_usd || 0);
+      return cost > 0
+        ? `${person.model_name} · $${cost.toFixed(4)}`
+        : String(person.model_name || "");
+    },
+
+    statusLabel(status) {
+      if (status === "working") return "Working…";
+      if (status === "onboarding") return "Needs setup";
+      if (status === "error") return "Error";
+      return "Active";
     },
 
     hasAnyApiKey() {
@@ -292,7 +441,6 @@ function perfectCrewApp() {
           const data = await this.api(`/api/employees/${this.activeEmployee.id}`);
           this.activeEmployee = data.employee;
           this.activeBlogEntries = data.blog_entries || [];
-          this.activeWorkspacePath = data.workspace_path || "";
           this.activeMessages = historyToMessages(data.history || []);
         } catch (_) {}
       }
@@ -305,10 +453,13 @@ function perfectCrewApp() {
       this.loadEmployees();
     },
 
-    goHire() {
+    goHire(starter = null) {
       this.error = "";
       this.notice = "";
       this.candidates = [];
+      if (starter) {
+        this.applyStarter(starter);
+      }
       this.view = "hire";
     },
 
@@ -320,9 +471,11 @@ function perfectCrewApp() {
 
     async submitAudition() {
       this.error = "";
-      if (!this.hasAbout()) {
+      if (!this.hasAnyApiKey() || !this.hasAbout()) {
         this.openSettings();
-        this.error = "Please add a short 'About Your Organisation' description in Settings first.";
+        this.error = !this.hasAnyApiKey()
+          ? "Please add an OpenRouter or OpenAI API key in Settings first."
+          : "Please add a short 'About your organisation' description in Settings first.";
         return;
       }
       if (
@@ -334,7 +487,6 @@ function perfectCrewApp() {
         return;
       }
       this.loading = true;
-      this.busyText = "Interviewing models in parallel...";
       try {
         const data = await this.api("/api/hire/audition", {
           method: "POST",
@@ -346,7 +498,6 @@ function perfectCrewApp() {
         this.error = err.message;
       } finally {
         this.loading = false;
-        this.busyText = "";
       }
     },
 
@@ -375,7 +526,6 @@ function perfectCrewApp() {
         const data = await this.api(`/api/employees/${emp.id}`);
         this.activeEmployee = data.employee;
         this.activeBlogEntries = data.blog_entries || [];
-        this.activeWorkspacePath = data.workspace_path || "";
         this.activeMessages = historyToMessages(data.history || []);
         if (this.activeEmployee.status === "onboarding") {
           this.view = "permissions";
@@ -519,7 +669,7 @@ function perfectCrewApp() {
     },
 
     async savePermissions(silent = false) {
-      if (!this.activeEmployee) return;
+      if (!this.activeEmployee) return false;
       try {
         const data = await this.api(
           `/api/employees/${this.activeEmployee.id}/permissions`,
@@ -530,8 +680,10 @@ function perfectCrewApp() {
         );
         this.activeEmployee = data.employee;
         if (!silent) this.notice = "Permissions saved.";
+        return true;
       } catch (err) {
         this.error = err.message;
+        return false;
       }
     },
 
@@ -562,9 +714,8 @@ function perfectCrewApp() {
 
     async startDay1() {
       this.error = "";
-      await this.savePermissions(true);
+      if (!(await this.savePermissions(true))) return;
       this.loading = true;
-      this.busyText = "Launching Day 1...";
       try {
         await this.api(`/api/employees/${this.activeEmployee.id}/day1`, {
           method: "POST",
@@ -576,7 +727,6 @@ function perfectCrewApp() {
         this.error = err.message;
       } finally {
         this.loading = false;
-        this.busyText = "";
       }
     },
 
@@ -642,9 +792,6 @@ function perfectCrewApp() {
 
     async removeActiveEmployee() {
       if (!this.activeEmployee) return;
-      if (!confirm(`Remove ${this.activeEmployee.name} (${this.activeEmployee.role_title}) and their workspace?`)) {
-        return;
-      }
       try {
         await this.api(`/api/employees/${this.activeEmployee.id}`, { method: "DELETE" });
         this.activeEmployee = null;
@@ -659,6 +806,18 @@ function perfectCrewApp() {
       if (el) el.scrollTop = el.scrollHeight;
     },
 
+    closeOnBackdrop(event) {
+      const dialog = event.currentTarget;
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      const inside =
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom;
+      if (!inside) dialog.close();
+    },
+
     openSettings() {
       this.error = "";
       const cfg = this.config || {};
@@ -667,7 +826,7 @@ function perfectCrewApp() {
         openaiKey: cfg.openai_api_key || "",
         about: cfg.about || "",
       };
-      this.settingsOpen = true;
+      this.$refs.settings?.showModal();
     },
 
     async saveSettings() {
@@ -682,7 +841,7 @@ function perfectCrewApp() {
             about: this.settingsDraft.about,
           }),
         });
-        this.settingsOpen = false;
+        this.$refs.settings?.close();
         this.notice = "Settings saved.";
       } catch (err) {
         this.error = err.message;
@@ -698,7 +857,12 @@ function perfectCrewApp() {
     formatTime(iso) {
       if (!iso) return "";
       try {
-        return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        return new Date(iso).toLocaleString([], {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
       } catch {
         return "";
       }
@@ -708,7 +872,7 @@ function perfectCrewApp() {
       if (status === "working") return "pill pill-working";
       if (status === "onboarding") return "pill pill-onboarding";
       if (status === "error") return "pill pill-error";
-      return "pill pill-ready";
+      return "pill pill-active";
     },
   };
 }

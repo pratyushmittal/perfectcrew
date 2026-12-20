@@ -57,6 +57,12 @@ def test_static_ui_and_config_redaction(isolated_env: Path) -> None:
         alpine = client.get("/static/alpine.min.js")
         assert alpine.status_code == 200
         assert len(alpine.content) > 10_000
+        assert client.get("/static/fonts/mona-sans.css").status_code == 200
+        assert client.get("/static/fonts/mona-sans.woff2").status_code == 200
+        assert client.get("/static/avatars.js").status_code == 200
+        assert client.get("/static/icons.svg").status_code == 200
+        assert client.get("/static/favicon.svg").status_code == 200
+        assert client.get("/static/scenes/cove.webp").status_code == 200
 
         cfg_resp = client.get("/api/config").json()
         assert cfg_resp["configured"]["openrouter"] is True
@@ -245,6 +251,7 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         assert len(candidates) == len(ai_models.AUDITION_MODELS)
         assert candidates[0]["pitch"]["employee_name"] == "Maya"
         assert candidates[1]["pitch"]["employee_name"] == "Leo"
+        assert candidates[0]["avatar_id"] != candidates[1]["avatar_id"]
 
         # Candidates don't clutter the office list before hiring
         assert client.get("/api/employees").json()["employees"] == []
@@ -337,10 +344,23 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         )
         assert any(item.get("type") == "function_call" for item in history)
 
-        # 6. Office list shows hired employee
+        # 6. Office list shows hired employee & avatar switching works
         office = client.get("/api/employees").json()["employees"]
         assert len(office) == 1
         assert office[0]["id"] == emp_id
+        assert 0 <= office[0]["avatar_id"] < 24
+
+        avatar_resp = client.patch(
+            f"/api/employees/{emp_id}/avatar", json={"avatar_id": 5}
+        )
+        assert avatar_resp.status_code == 200
+        assert avatar_resp.json()["employee"]["avatar_id"] == 5
+        assert (
+            client.patch(
+                f"/api/employees/{emp_id}/avatar", json={"avatar_id": 99}
+            ).status_code
+            == 400
+        )
 
 
 @pytest.mark.asyncio
@@ -354,7 +374,7 @@ async def test_shell_tool_and_blog_entries(isolated_env: Path, tmp_path: Path) -
     emp = Employee(
         id="test-emp",
         model_name="openai/gpt-6.3-astra",
-        svg="<svg/>",
+        avatar_id=0,
         permissions=EmployeePermissions(
             directories=[
                 GrantedDirectory(
@@ -460,7 +480,7 @@ def test_all_tools_compatible_with_callable_ai_schema(isolated_env: Path) -> Non
     emp = Employee(
         id="schema-emp",
         model_name="openai/gpt-6.3-astra",
-        svg="<svg/>",
+        avatar_id=0,
         browser_port=9229,
         permissions=EmployeePermissions(
             mcp_servers=[
@@ -514,7 +534,7 @@ def test_file_serving_blocks_prefix_traversal_and_missing_employee(
         id="stale-emp",
         name="Maya",
         role_title="Security Officer",
-        svg="<svg/>",
+        avatar_id=0,
         model_name="openai/gpt-6.3-astra",
         instructions="You are Maya.",
         status="active",
@@ -566,7 +586,7 @@ def test_startup_resumes_interrupted_employee_when_scheduler_enabled(
         id="interrupted-emp",
         name="Maya",
         role_title="Security Officer",
-        svg="<svg/>",
+        avatar_id=0,
         model_name="openai/gpt-6.3-astra",
         instructions="You are Maya.",
         status="active",
@@ -610,7 +630,7 @@ async def test_scheduler_triggers_daily_blog_update_after_work(
         id="blog-emp",
         name="Maya",
         role_title="Security Officer",
-        svg="<svg/>",
+        avatar_id=0,
         model_name="openai/gpt-6.3-astra",
         instructions="You are Maya.",
         status="active",
@@ -670,7 +690,7 @@ async def test_get_response_closes_dangling_tool_calls_before_replay(
         id="crash-emp",
         name="Maya",
         role_title="Security Officer",
-        svg="<svg/>",
+        avatar_id=0,
         model_name="openai/gpt-6.3-astra",
         instructions="You are Maya.",
         status="active",

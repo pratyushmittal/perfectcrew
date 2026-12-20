@@ -1,0 +1,21 @@
+/* Mona Sans v2.0.27 · github.com/github/mona-sans */
+@font-face {
+  font-family: 'Mona Sans';
+  src: url('mona-sans.woff2') format('woff2');
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-display: swap;
+}
+
+body {
+  font-family: 'Mona Sans', system-ui, sans-serif;
+  font-weight: 420;
+}
+
+h1 {
+  font-stretch: 112%;
+  font-weight: 745;
+  letter-spacing: -.018em;
+  line-height: 1.08;
+  text-wrap: balance;
+}

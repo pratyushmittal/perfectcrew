@@ -62,7 +62,7 @@ class EmployeePermissions:
 class Employee:
     id: str
     model_name: str
-    svg: str
+    avatar_id: int = 0
     name: str = ""
     role_title: str = ""
     instructions: str = ""
@@ -180,14 +180,14 @@ def get_employee(employee_id: str) -> Employee:
 def create_employee(
     *,
     model_name: str,
-    svg: str,
+    avatar_id: int = 0,
     audition_batch_id: str = "",
 ) -> Employee:
     """Create a new candidate employee in `index.json` with its workspace and an empty `history.json`."""
     employee = Employee(
         id=_make_employee_id(model_name.split("/")[-1]),
         model_name=model_name,
-        svg=svg,
+        avatar_id=avatar_id,
         status="candidate",
         audition_batch_id=audition_batch_id,
     )

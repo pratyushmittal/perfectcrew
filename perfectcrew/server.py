@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from openai.types.responses import Response
 
-from perfectcrew.core import ai_models, hr, scheduler, work
+from perfectcrew.core import ai_models, avatars, hr, scheduler, work
 from perfectcrew.core.browser import open_employee_browser
 from perfectcrew.core.config import load_config, redacted_config, save_config
 from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
@@ -47,6 +47,11 @@ class _HireSelectRequest:
 @dataclass
 class _ChatRequest:
     message: str
+
+
+@dataclass
+class _AvatarPatchRequest:
+    avatar_id: int
 
 
 @dataclass
@@ -411,6 +416,18 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
 async def api_trigger_checkin(employee_id: str) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     return _start_background_turn(employee, lambda: run_checkin(employee))
+
+
+@app.patch("/api/employees/{employee_id}/avatar")
+async def api_patch_avatar(
+    employee_id: str, payload: _AvatarPatchRequest
+) -> dict[str, Any]:
+    employee = _require_employee(employee_id)
+    if not 0 <= payload.avatar_id < avatars.AVATAR_COUNT:
+        raise HTTPException(status_code=400, detail="Invalid avatar_id.")
+    employee.avatar_id = payload.avatar_id
+    hr.save_employee(employee)
+    return {"employee": _employee_payload(employee)}
 
 
 @app.patch("/api/employees/{employee_id}/schedule")
