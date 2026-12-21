@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shlex
 import signal
 import socket
@@ -27,6 +28,23 @@ _STOP_WAIT_SECONDS = 5
 
 def cdp_url(employee: Employee) -> str:
     return f"http://127.0.0.1:{employee.browser_port}" if employee.browser_port else ""
+
+
+def _chrome_user_agent() -> str:
+    """Build a normal macOS Chrome User-Agent matching the installed Chrome major version."""
+    major = "130"
+    info_plist = _CHROME_APP / "Contents" / "Info.plist"
+    try:
+        data = plistlib.loads(info_plist.read_bytes())
+        version = str(data.get("CFBundleShortVersionString") or "").strip()
+        if version and version.split(".", 1)[0].isdigit():
+            major = version.split(".", 1)[0]
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        pass
+    return (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        f"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
 
 
 def _cdp_is_running(port: int) -> bool:
@@ -212,9 +230,17 @@ def open_employee_browser(
 
     if headless:
         # Launch Chrome directly with `--headless=new` in the user's login session (keeps Keychain
-        # cookie access while avoiding any window, Dock bounce, or focus steal).
+        # cookie access while avoiding any window, Dock bounce, or focus steal). Override the
+        # default `HeadlessChrome/...` User-Agent with the installed desktop Chrome UA so sites
+        # like X don't reject headless requests.
         subprocess.Popen(
-            [str(_CHROME_BIN), "--headless=new", *args],
+            [
+                str(_CHROME_BIN),
+                "--headless=new",
+                f"--user-agent={_chrome_user_agent()}",
+                "--window-size=1440,900",
+                *args,
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

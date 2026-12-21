@@ -956,6 +956,21 @@ async def test_browser_headless_tool_and_visible_restart(
     assert reused["headless"] is False
     assert events == ["tab:https://news.ycombinator.com"]
 
+    # Starting fresh in headless mode overrides the HeadlessChrome User-Agent with desktop Chrome
+    popen_cmds: list[list[str]] = []
+    monkeypatch.setattr(browser, "_cdp_is_running", lambda port: False)
+    monkeypatch.setattr(
+        browser.subprocess,
+        "Popen",
+        lambda cmd, **kwargs: popen_cmds.append(cmd),
+    )
+    fresh = browser.open_employee_browser(emp, headless=True)
+    assert fresh["already_running"] is False
+    assert fresh["headless"] is True
+    assert len(popen_cmds) == 1
+    ua_arg = next(a for a in popen_cmds[0] if a.startswith("--user-agent="))
+    assert "Chrome/" in ua_arg and "HeadlessChrome" not in ua_arg
+
 
 @pytest.mark.asyncio
 async def test_sandbox_env_compact_mcp_and_replay_pruning(
