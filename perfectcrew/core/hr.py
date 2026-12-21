@@ -77,6 +77,7 @@ class Employee:
     last_run_at: str | None = None
     next_run_at: str | None = None
     next_run_reason: str = ""
+    attention_note: str = ""
     total_cost_usd: float = 0.0
     created_at: str = field(default_factory=lambda: utc_now_iso())
 

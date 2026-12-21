@@ -794,13 +794,15 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
 
     scripted_schedules = iter(
         [
-            _NextCheckin(next_checkin_minutes=5, reason="clamped floor"),
-            _NextCheckin(next_checkin_minutes=20 * 24 * 60, reason="clamped ceiling"),
-            _NextCheckin(next_checkin_minutes=0, reason=None),
+            _NextCheckin(
+                next_checkin_minutes=5, reason="clamped floor"
+            ).model_dump_json(),
+            f'Note {{ignored}} and {{"ok": true}} then ```json\n{_NextCheckin(next_checkin_minutes=20 * 24 * 60, reason="clamped ceiling").model_dump_json()}\n```',
+            _NextCheckin(next_checkin_minutes=0, reason=None).model_dump_json(),
             _NextCheckin(
                 next_checkin_minutes=180,
                 reason="Check replies on today's post",
-            ),
+            ).model_dump_json(),
         ]
     )
     captured_nudge_prompts: list[str] = []
@@ -808,28 +810,6 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
     @asynccontextmanager
     async def fake_get_client(_ai_model: Any):
         yield SimpleNamespace()
-
-    async def fake_get_structured_response(
-        *,
-        ai_model: Any,
-        input: Any,
-        tools: Any,
-        text_format: Any,
-        client: Any,
-        reasoning_effort: Any,
-        prompt_cache_key: str,
-        instructions: str | None = None,
-    ):
-        assert text_format is _NextCheckin
-        parsed = next(scripted_schedules)
-        input.append(
-            {
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": parsed.model_dump_json()}],
-            }
-        )
-        yield SimpleNamespace(output_parsed=parsed, output_text=""), 0.001
 
     async def fake_get_response(
         *,
@@ -841,8 +821,12 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
         prompt_cache_key: str,
         instructions: str | None = None,
     ):
-        captured_nudge_prompts.append(str(input[-1].get("content", "")))
-        reply = "Checked replies, all good."
+        last_prompt = str(input[-1].get("content", ""))
+        if "[Automated Schedule Check" in last_prompt:
+            reply = next(scripted_schedules)
+        else:
+            captured_nudge_prompts.append(last_prompt)
+            reply = "Checked replies, all good."
         input.append(
             {
                 "type": "message",
@@ -853,17 +837,16 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
         yield SimpleNamespace(id="resp_nudge", output_text=reply), 0.001
 
     monkeypatch.setattr(work, "get_client", fake_get_client)
-    monkeypatch.setattr(
-        work, "_callable_get_structured_response", fake_get_structured_response
-    )
     monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
 
-    # 1. Floor clamp (5m -> >= 15m)
+    # 1. Floor clamp (5m -> >= 15m); schedule decision is persisted in history without bumping last_run_at
     await ask_next_checkin(emp)
     saved = hr.get_employee(emp.id)
     assert datetime.fromisoformat(saved.next_run_at or "") >= datetime.now(
         UTC
     ) + timedelta(minutes=14)
+    assert len(work.get_history(saved)) == 2
+    assert saved.last_run_at is None
 
     # 2. Ceiling clamp (20d -> <= 7d)
     await ask_next_checkin(saved)
@@ -904,3 +887,316 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
     after_nudge = hr.get_employee(emp.id)
     assert after_nudge.next_run_at is None
     assert after_nudge.next_run_reason == ""
+
+
+@pytest.mark.asyncio
+async def test_browser_headless_tool_and_visible_restart(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from perfectcrew.core import browser
+
+    emp = Employee(
+        id="browser-emp",
+        name="Maya",
+        role_title="Researcher",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        browser_port=9235,
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    # 1. `open_browser` tool requests headless mode
+    tool_calls: list[dict[str, Any]] = []
+
+    def fake_open_for_tool(
+        employee: Employee, *, url: str | None = None, headless: bool = False
+    ) -> dict[str, Any]:
+        tool_calls.append({"url": url, "headless": headless})
+        return {"cdp_url": "http://127.0.0.1:9235", "profile_dir": "/tmp/p"}
+
+    monkeypatch.setattr(tools, "open_employee_browser", fake_open_for_tool)
+    res = await tools.open_browser("https://example.com", employee=emp)
+    assert "http://127.0.0.1:9235" in res["content"]
+    assert tool_calls == [{"url": "https://example.com", "headless": True}]
+
+    # 2. Opening visibly when already running headless stops the headless PID and relaunches visibly
+    events: list[str] = []
+    monkeypatch.setattr(browser, "_CHROME_APP", isolated_env)
+    monkeypatch.setattr(browser, "_CHROME_BIN", isolated_env)
+    monkeypatch.setattr(browser, "_cdp_is_running", lambda port: True)
+    monkeypatch.setattr(browser, "_wait_for_cdp", lambda port: events.append("wait"))
+    monkeypatch.setattr(
+        browser,
+        "_stop_browser_process",
+        lambda pid, port: events.append(f"stop:{pid}:{port}"),
+    )
+    monkeypatch.setattr(
+        browser,
+        "_open_tab",
+        lambda port, url: events.append(f"tab:{url}"),
+    )
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        events.append(f"run:{cmd[0]}")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(browser.subprocess, "run", fake_run)
+
+    # Running headless (pid 4242) -> user clicks Open Browser (headless=False) -> stops & relaunches
+    monkeypatch.setattr(browser, "_find_profile_process", lambda port, p: (4242, True))
+    info = browser.open_employee_browser(emp, url="https://x.com", headless=False)
+    assert info["already_running"] is False
+    assert info["headless"] is False
+    assert events == ["stop:4242:9235", "run:open", "wait"]
+
+    # Running visibly (pid 4243) -> employee calls headless=True -> reuses visible browser without stopping
+    events.clear()
+    monkeypatch.setattr(browser, "_find_profile_process", lambda port, p: (4243, False))
+    reused = browser.open_employee_browser(
+        emp, url="https://news.ycombinator.com", headless=True
+    )
+    assert reused["already_running"] is True
+    assert reused["headless"] is False
+    assert events == ["tab:https://news.ycombinator.com"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_env_compact_mcp_and_replay_pruning(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from perfectcrew.core import mcp_client
+
+    emp = Employee(
+        id="polish-emp",
+        name="Ziggy",
+        role_title="Researcher",
+        avatar_id=0,
+        model_name="anthropic/claude-opus-5.5",
+        browser_port=9236,
+        permissions=EmployeePermissions(
+            mcp_servers=[
+                GrantedMCPServer(
+                    id="canva",
+                    name="Canva",
+                    url="https://mcp.canva.com/mcp",
+                    enabled=True,
+                    connected=True,
+                )
+            ]
+        ),
+        status="active",
+    )
+    ws = emp.workspace_path
+    ws_venv = ws / ".venv" / "bin"
+    ws_venv.mkdir(parents=True)
+
+    # 1. `_tool_env` strips blocked host `$HOME` venvs from PATH and isolates TMPDIR in workspace/.tmp
+    blocked_host_venv = str(Path.home() / "Websites" / "perfectcrew" / ".venv" / "bin")
+    monkeypatch.setenv(
+        "PATH",
+        f"{blocked_host_venv}:/opt/homebrew/bin:{Path.home() / '.local' / 'bin'}:/usr/bin:/bin",
+    )
+    env = tools._tool_env(ws, "http://127.0.0.1:9236")
+    path_parts = env["PATH"].split(":")
+    assert blocked_host_venv not in path_parts
+    assert path_parts[0] == str(ws_venv.resolve())
+    assert env["HOME"] == str(ws.resolve())
+    assert env["TMPDIR"] == str((ws / ".tmp").resolve())
+    assert (ws / ".tmp").is_dir()
+
+    # 2. `shell_context` stays cache-stable (static hint without probing CDP on every turn)
+    ctx = tools.shell_context(emp)
+    assert "http://127.0.0.1:9236" in ctx
+    assert "open_browser" in ctx
+
+    # 3. `mcp_list_tools` returns compact list by default and full schemas only when requested
+    fake_tools = [
+        SimpleNamespace(
+            name="create-design",
+            title="Create",
+            description="Create a design.\nLong details here.",
+            input_schema={
+                "type": "object",
+                "properties": {"title": {"type": "string"}},
+            },
+        ),
+        SimpleNamespace(
+            name="export-design",
+            title="Export",
+            description="Export a design.",
+            input_schema={"type": "object", "properties": {"id": {"type": "string"}}},
+        ),
+    ]
+
+    async def fake_list_mcp_tools(_srv: Any, _root: Path) -> list[Any]:
+        return fake_tools
+
+    monkeypatch.setattr(tools, "list_mcp_tools", fake_list_mcp_tools)
+
+    compact = json.loads(
+        (await tools.mcp_list_tools("canva", "", employee=emp))["content"]
+    )
+    assert len(compact["canva"]) == 2
+    assert "input_schema" not in compact["canva"][0]
+    assert compact["canva"][0]["description"] == "Create a design."
+
+    detailed = json.loads(
+        (await tools.mcp_list_tools("canva", "export-design", employee=emp))["content"]
+    )
+    assert [t["name"] for t in detailed["canva"]] == ["export-design"]
+    assert "input_schema" in detailed["canva"][0]
+
+    typo = json.loads(
+        (await tools.mcp_list_tools("canva", "missing-tool", employee=emp))["content"]
+    )
+    assert "Available: create-design, export-design" in typo["canva"]
+
+    # 4. `format_mcp_error` unwraps nested TaskGroup ExceptionGroups
+    nested = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [RuntimeError("HTTP 404 Not Found")],
+    )
+    assert mcp_client.format_mcp_error(nested) == "RuntimeError: HTTP 404 Not Found"
+
+    # 5. `_optimize_llm_input` omits images older than 1h, keeps all recent images, and trims oversized legacy tool outputs
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    stale_ts = (now - timedelta(hours=2)).isoformat()
+    recent_ts = (now - timedelta(minutes=5)).isoformat()
+    history_items: list[dict[str, Any]] = [
+        {
+            "type": "function_call_output",
+            "call_id": "big_mcp",
+            "timestamp": stale_ts,
+            "output": "x" * 40_000,
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "big_recent",
+            "timestamp": recent_ts,
+            "output": "y" * 40_000,
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "img_stale",
+            "timestamp": stale_ts,
+            "output": [
+                {"type": "input_image", "image_url": "data:image/png;base64,OLD"}
+            ],
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "img_recent_1",
+            "timestamp": recent_ts,
+            "output": [
+                {"type": "input_image", "image_url": "data:image/png;base64,AAA"}
+            ],
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "img_recent_2",
+            "timestamp": recent_ts,
+            "output": [
+                {"type": "input_image", "image_url": "data:image/png;base64,BBB"}
+            ],
+        },
+        {
+            "type": "function_call_output",
+            "call_id": "img_recent_3",
+            "timestamp": recent_ts,
+            "output": [
+                {"type": "input_image", "image_url": "data:image/png;base64,CCC"}
+            ],
+        },
+    ]
+    prepared = work._optimize_llm_input(history_items)
+    assert len(prepared[0]["output"]) < 25_000
+    assert "omitted from older tool output" in prepared[0]["output"]
+    assert len(prepared[1]["output"]) == 40_000
+    assert isinstance(prepared[2]["output"], str)
+    assert "Previously viewed image omitted" in prepared[2]["output"]
+    assert isinstance(prepared[3]["output"], list)
+    assert isinstance(prepared[4]["output"], list)
+    assert isinstance(prepared[5]["output"], list)
+
+
+@pytest.mark.asyncio
+async def test_attention_header_flag_dismiss_and_auto_clear(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emp = Employee(
+        id="attn-emp",
+        name="Maya",
+        role_title="Social Media Manager",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        instructions="You are Maya.",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    replies = iter(
+        [
+            "Drafted 3 posts.\n\n=== Need Action ===\nPlease sign into X (2FA expired).",
+            "=== Important ===\nNeed login again.",
+        ]
+    )
+
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        reply = next(replies)
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield SimpleNamespace(id="resp_attn", output_text=reply), 0.001
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+    await work.get_response(emp, [{"role": "user", "content": "Check X."}])
+
+    with TestClient(server.app) as client:
+        listed = client.get("/api/employees").json()["employees"]
+        assert listed[0]["status"] == "attention"
+        assert listed[0]["attention_note"] == "Please sign into X (2FA expired)."
+
+        dismissed = client.delete(f"/api/employees/{emp.id}/attention")
+        assert dismissed.status_code == 200
+        assert dismissed.json()["employee"]["status"] == "active"
+        assert dismissed.json()["employee"]["attention_note"] == ""
+
+        # Re-flag via `=== Important ===` and verify opening the browser auto-clears it
+        await work.get_response(emp, [{"role": "user", "content": "Try again."}])
+        assert hr.get_employee(emp.id).attention_note == "Need login again."
+        monkeypatch.setattr(
+            "perfectcrew.server.open_employee_browser",
+            lambda _e, *, url=None: {
+                "cdp_url": "http://127.0.0.1:9240",
+                "profile_dir": "/tmp/chrome",
+            },
+        )
+        opened = client.post(f"/api/employees/{emp.id}/browser/open", json={})
+        assert opened.status_code == 200
+        assert opened.json()["employee"]["status"] == "active"
+        assert opened.json()["employee"]["attention_note"] == ""

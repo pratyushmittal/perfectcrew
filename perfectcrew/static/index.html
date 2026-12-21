@@ -64,7 +64,7 @@
           </span>
           <span class="agent-detail">
             <span x-text="item.person.role_title"></span>
-            <small x-text="statusLabel(item.person.status)"></small>
+            <small x-text="item.person.attention_note || statusLabel(item.person.status)"></small>
           </span>
         </button>
       </template>
@@ -101,6 +101,7 @@
         </label>
         <select x-model="rosterStatus" aria-label="Agent status">
           <option value="">All statuses</option>
+          <option value="attention">Needs attention</option>
           <option value="active">Active</option>
           <option value="working">Working</option>
           <option value="onboarding">Needs setup</option>
@@ -417,6 +418,15 @@
         </div>
 
         <div class="actions">
+          <button
+            class="back danger"
+            x-show="activeEmployee.status === 'onboarding'"
+            :disabled="loading"
+            @click="$refs.remove.showModal()"
+          >
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
+            <span>Discard hire</span>
+          </button>
           <button class="btn" x-show="activeEmployee.status === 'onboarding'" @click="savePermissions()">Save Permissions</button>
           <template x-if="activeEmployee.status === 'onboarding'">
             <button class="btn btn-primary" :disabled="loading" @click="startDay1()">
@@ -497,6 +507,13 @@
             </div>
 
             <div class="alert" x-show="activeEmployee.last_error" x-text="activeEmployee.last_error"></div>
+            <div class="attention-banner" x-show="activeEmployee.attention_note">
+              <div>
+                <strong>Needs your attention</strong>
+                <p x-text="activeEmployee.attention_note"></p>
+              </div>
+              <button class="btn btn-sm" @click="dismissAttention()">Dismiss</button>
+            </div>
 
             <!-- Journal Tab -->
             <template x-if="detailTab === 'blog'">

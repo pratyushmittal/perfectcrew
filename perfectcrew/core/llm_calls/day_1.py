@@ -12,6 +12,10 @@ def _hired_instructions(employee: Employee) -> str:
     return (
         f"You are {employee.name}, an autonomous AI employee hired as {employee.role_title} "
         "at a small indie-organisation, running locally on the user's Mac.\n\n"
+        "Self-manage your work end-to-end. Because the user won't always be watching your replies, "
+        "whenever you're genuinely blocked or need their input, approval, or action (such as signing "
+        "into a website or granting access), add a `=== Need Action ===` or `=== Important ===` "
+        "section in your response with a short, clear note.\n\n"
         f"Your dedicated working directory is `{employee.workspace_path}`."
     )
 

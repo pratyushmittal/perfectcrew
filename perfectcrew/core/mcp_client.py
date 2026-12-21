@@ -38,6 +38,27 @@ _MCP_LOGIN_TIMEOUT_SECONDS = 180.0
 _CALLBACK_PATH = "/callback"
 
 
+def _flatten_exceptions(exc: BaseException) -> list[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        leaves: list[BaseException] = []
+        for sub in exc.exceptions:
+            leaves.extend(_flatten_exceptions(sub))
+        return leaves
+    return [exc]
+
+
+def format_mcp_error(exc: BaseException) -> str:
+    """Format an MCP error cleanly, unwrapping any TaskGroup `ExceptionGroup` wrapper."""
+    leaves = _flatten_exceptions(exc)
+    parts: list[str] = []
+    for leaf in leaves:
+        msg = str(leaf).strip()
+        label = f"{type(leaf).__name__}: {msg}" if msg else type(leaf).__name__
+        if label not in parts:
+            parts.append(label)
+    return "; ".join(parts) or f"{type(exc).__name__}: {exc}"
+
+
 def _mcp_auth_file(employee_root: Path, server_id: str) -> Path:
     return employee_root / "mcp-auth" / f"{slugify(server_id, fallback='mcp')}.json"
 

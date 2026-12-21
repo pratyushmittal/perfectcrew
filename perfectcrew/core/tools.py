@@ -17,7 +17,7 @@ from openai.types.images_response import ImagesResponse
 from perfectcrew.core.browser import cdp_url, open_employee_browser
 from perfectcrew.core.config import get_api_key
 from perfectcrew.core.hr import Employee, GrantedDirectory
-from perfectcrew.core.mcp_client import call_mcp_tool, list_mcp_tools
+from perfectcrew.core.mcp_client import call_mcp_tool, format_mcp_error, list_mcp_tools
 
 _MAX_SHELL_OUTPUT = 12_000
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB cap for images loaded or edited by tools
@@ -51,21 +51,66 @@ def _granted_dirs(employee: Employee) -> list[GrantedDirectory]:
     return [d for d in employee.permissions.directories if d.granted and d.path.strip()]
 
 
+def _is_sandbox_readable_path_dir(
+    entry: str, *, home: Path, local_dir: Path, workspace: Path
+) -> bool:
+    """Keep system dirs, `~/.local/*`, and `workspace/*`, dropping blocked host `$HOME` venvs/shims."""
+    try:
+        resolved = Path(entry).expanduser().resolve()
+    except OSError:
+        return False
+    if not resolved.is_relative_to(home):
+        return True
+    return resolved.is_relative_to(local_dir) or resolved.is_relative_to(workspace)
+
+
 def _tool_env(workspace: Path, browser_cdp: str = "") -> dict[str, str]:
     """Build a minimal subprocess env for sandboxed bash (hiding host secrets; pointing HOME/TMPDIR at workspace)."""
-    extra_paths = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        str(Path.home() / ".local" / "bin"),
-    ]
-    current = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
-    for p in extra_paths:
-        if p not in current:
-            current.insert(0, p)
+    home = Path.home().resolve()
+    local_dir = (home / ".local").resolve()
+    ws = workspace.resolve()
+    tmp_dir = ws / ".tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    # Put the employee's own workspace venv (if created) ahead of Homebrew, `~/.local/bin`,
+    # and standard macOS system bins so tools like `python`/`pip`/`playwright` resolve cleanly.
+    preferred: list[str] = []
+    ws_venv_bin = ws / ".venv" / "bin"
+    if ws_venv_bin.is_dir():
+        preferred.append(str(ws_venv_bin))
+    preferred.extend(
+        [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            str(local_dir / "bin"),
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+    )
+
+    # Usually the employee creates their own `.venv/bin/` inside their workspace (allowed).
+    # The inherited `PATH` from the process running the app also includes entries outside the
+    # workspace (such as the app repo's `.venv/bin/`), which the sandbox blocks from reading
+    # or writing. Merge `preferred` with inherited `PATH`, deduplicating and dropping those
+    # blocked `$HOME` paths.
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for p in preferred + [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]:
+        if p in seen:
+            continue
+        if not _is_sandbox_readable_path_dir(
+            p, home=home, local_dir=local_dir, workspace=ws
+        ):
+            continue
+        seen.add(p)
+        ordered.append(p)
+
     env = {
-        "PATH": os.pathsep.join(current),
-        "HOME": str(workspace),
-        "TMPDIR": str(workspace),
+        "PATH": os.pathsep.join(ordered),
+        "HOME": str(ws),
+        "TMPDIR": str(tmp_dir),
         "LANG": "en_US.UTF-8",
         "PYTHONUNBUFFERED": "1",
     }
@@ -161,12 +206,16 @@ def shell_context(employee: Employee) -> str:
     granted_dirs = _granted_dirs(employee)
     browser_cdp = cdp_url(employee)
 
-    notes = [f"Working directory (cwd): {workspace}."]
+    notes = [
+        f"Working directory (cwd & $HOME): {workspace} ($TMPDIR is {workspace / '.tmp'})."
+    ]
     if granted_dirs:
         dir_list = ", ".join(f"{d.path} ({d.access_mode})" for d in granted_dirs)
         notes.append(f"Granted directories: {dir_list}.")
     if browser_cdp:
-        notes.append(f"Browser CDP: {browser_cdp} ($BROWSER_CDP_URL).")
+        notes.append(
+            f"Browser CDP: {browser_cdp} ($BROWSER_CDP_URL; call `open_browser` first if not reachable)."
+        )
     # Indent continuation lines by 4 spaces so `inspect.cleandoc` keeps `Args:` aligned.
     return "\n    ".join(notes)
 
@@ -356,14 +405,14 @@ async def generate_image(
 
 
 async def open_browser(url: str, *, employee: Employee) -> ToolCallResult:
-    """Start a CDP-enabled Chrome browser with logged-in sessions. Connect from shell using Playwright `connect_over_cdp` and reuse `browser.contexts[0]` (do not launch Chrome directly).
+    """Start a headless CDP-enabled Chrome browser with logged-in sessions (or reuse one already running). Connect from shell using Playwright `connect_over_cdp` and reuse `browser.contexts[0]` (do not launch Chrome directly).
 
     Args:
         - url: URL to open in a tab, or empty string to just ensure Chrome is running.
     """
     try:
         info = await asyncio.to_thread(
-            open_employee_browser, employee, url=url.strip() or None
+            open_employee_browser, employee, url=url.strip() or None, headless=True
         )
     except Exception as exc:
         return {"content": f"Error opening browser: {type(exc).__name__}: {exc}"}
@@ -375,11 +424,21 @@ async def open_browser(url: str, *, employee: Employee) -> ToolCallResult:
     }
 
 
-async def mcp_list_tools(server_name: str, *, employee: Employee) -> ToolCallResult:
-    """List tools and JSON input schemas on a connected MCP server (connected: {available}).
+def _short_description(text: str, limit: int = 160) -> str:
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if len(first_line) <= limit:
+        return first_line
+    return first_line[: limit - 1].rstrip() + "…"
+
+
+async def mcp_list_tools(
+    server_name: str, tool_names: str, *, employee: Employee
+) -> ToolCallResult:
+    """List tools on a connected MCP server (connected: {available}). Pass empty `tool_names` for a compact name + summary list, or comma-separated tool names to fetch full JSON input schemas before calling `mcp_call_tool`.
 
     Args:
         - server_name: MCP server id, or 'all' to list all connected servers.
+        - tool_names: Comma-separated tool names to inspect full input schemas for, or empty string for a compact summary list.
     """
     servers = {s.id: s for s in employee.permissions.mcp_servers if s.enabled}
     available = ", ".join(sorted(servers)) or "none"
@@ -388,6 +447,7 @@ async def mcp_list_tools(server_name: str, *, employee: Employee) -> ToolCallRes
         if server_name == "all" or not server_name.strip()
         else [server_name]
     )
+    requested = {name.strip() for name in tool_names.split(",") if name.strip()}
     result: dict[str, Any] = {}
     for sid in target_ids:
         srv = servers.get(sid)
@@ -395,17 +455,36 @@ async def mcp_list_tools(server_name: str, *, employee: Employee) -> ToolCallRes
             return {"content": f"Unknown MCP server '{sid}'. Connected: {available}"}
         try:
             listed = await list_mcp_tools(srv, employee.dir_path)
-            result[sid] = [
-                {
-                    "name": t.name,
-                    "description": t.description or t.title or "",
-                    "input_schema": t.input_schema,
-                }
-                for t in listed
-            ]
+            if requested:
+                matched = [t for t in listed if t.name in requested]
+                if matched:
+                    result[sid] = [
+                        {
+                            "name": t.name,
+                            "description": t.description or t.title or "",
+                            "input_schema": t.input_schema,
+                        }
+                        for t in matched
+                    ]
+                else:
+                    names = ", ".join(t.name for t in listed) or "none"
+                    result[sid] = (
+                        f"No matching tools for {', '.join(sorted(requested))}. "
+                        f"Available: {names}"
+                    )
+            else:
+                result[sid] = [
+                    {
+                        "name": t.name,
+                        "description": _short_description(
+                            t.description or t.title or ""
+                        ),
+                    }
+                    for t in listed
+                ]
         except Exception as exc:
-            result[sid] = f"Error: {type(exc).__name__}: {exc}"
-    return {"content": json.dumps(result, ensure_ascii=False, indent=2)}
+            result[sid] = f"Error: {format_mcp_error(exc)}"
+    return {"content": _clipped_text(json.dumps(result, ensure_ascii=False, indent=2))}
 
 
 async def mcp_call_tool(
@@ -437,5 +516,5 @@ async def mcp_call_tool(
         return {"content": _clipped_text(output)}
     except Exception as exc:
         return {
-            "content": f"Error calling MCP tool {server_name}.{tool_name}: {type(exc).__name__}: {exc}"
+            "content": f"Error calling MCP tool {server_name}.{tool_name}: {format_mcp_error(exc)}"
         }

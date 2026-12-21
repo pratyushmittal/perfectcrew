@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from contextlib import aclosing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,6 +38,22 @@ _STRIPPED_RESPONSE_KEYS = {
     "timestamp",
     "usage",
 }
+
+# Context-budget guards applied when replaying `history.json` back to the LLM
+# (full history stays untouched on disk for UI/audit):
+# - For items older than `_MAX_REPLAY_ITEM_AGE` (well past the prompt-cache TTL),
+#   omit base64 images and clip oversized tool outputs (e.g. legacy unclipped MCP dumps)
+#   so active sessions keep 100% cache hits while stale data doesn't bloat later cold requests.
+_MAX_REPLAY_ITEM_AGE = timedelta(hours=1)
+_MAX_REPLAY_TOOL_OUTPUT_CHARS = 24_000
+_OMITTED_IMAGE_PLACEHOLDER = (
+    "[Previously viewed image omitted to save context; "
+    "call `load_image` again if you need to re-inspect it.]"
+)
+_ATTENTION_HEADER_RE = re.compile(
+    r"^\s*[#*]*\s*===\s*(?:need\s+action|important)\s*===\s*[*]*(.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 # One asyncio.Lock per employee so concurrent turns (e.g. a scheduled check-in firing
 # while the user sends a chat message) run one at a time instead of interleaving or
@@ -85,6 +103,56 @@ def _strip_for_llm(item: Any) -> Any:
             for part in cleaned["content"]
         ]
     return cleaned
+
+
+def _has_input_image(output: Any) -> bool:
+    return isinstance(output, list) and any(
+        isinstance(part, dict) and part.get("type") == "input_image" for part in output
+    )
+
+
+def _clip_replay_output(text: str) -> str:
+    if len(text) <= _MAX_REPLAY_TOOL_OUTPUT_CHARS:
+        return text
+    half = _MAX_REPLAY_TOOL_OUTPUT_CHARS // 2
+    cut = len(text) - 2 * half
+    return (
+        f"{text[:half]}\n[... {cut:,} characters omitted from older tool output "
+        f"to save context ...]\n{text[-half:]}"
+    )
+
+
+def _is_stale_item(item: dict[str, Any], cutoff: datetime) -> bool:
+    raw_ts = item.get("timestamp")
+    if not isinstance(raw_ts, str) or not raw_ts:
+        return False
+    try:
+        ts = datetime.fromisoformat(raw_ts)
+    except ValueError:
+        return False
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    return ts.astimezone(UTC) < cutoff
+
+
+def _optimize_llm_input(items: list[dict[str, Any]]) -> list[Any]:
+    """Strip persisted metadata, and trim stale (>1h) images and oversized tool outputs."""
+    cutoff = datetime.now(UTC) - _MAX_REPLAY_ITEM_AGE
+    prepared: list[Any] = []
+    for item in items:
+        cleaned = _strip_for_llm(item)
+        if (
+            isinstance(cleaned, dict)
+            and cleaned.get("type") == "function_call_output"
+            and _is_stale_item(item, cutoff)
+        ):
+            output = cleaned.get("output")
+            if _has_input_image(output):
+                cleaned["output"] = _OMITTED_IMAGE_PLACEHOLDER
+            elif isinstance(output, str):
+                cleaned["output"] = _clip_replay_output(output)
+        prepared.append(cleaned)
+    return prepared
 
 
 def _stamp_response_metadata(
@@ -166,6 +234,25 @@ def has_unfinished_turn(employee: Employee) -> bool:
     return not (isinstance(last, dict) and last.get("role") == "assistant")
 
 
+def _extract_attention_note(text: str) -> str:
+    """Extract the note under a `=== Need Action ===` or `=== Important ===` header, if present."""
+    match = _ATTENTION_HEADER_RE.search(text or "")
+    if match is None:
+        return ""
+    inline = match.group(1).strip()
+    if inline:
+        return inline[:240]
+    rest = text[match.end() :].strip()
+    next_section = re.search(r"^\s*===.+===\s*$", rest, re.MULTILINE)
+    snippet = rest[: next_section.start()].strip() if next_section else rest
+    lines = [
+        line.strip().lstrip("-*• ").strip()
+        for line in snippet.splitlines()
+        if line.strip()
+    ]
+    return " ".join(lines)[:240] or "Needs your attention."
+
+
 def _build_employee_tools(employee: Employee) -> list[Tool]:
     employee_tools: list[Tool] = [
         format_docstring(context=tools.shell_context(employee))(
@@ -197,6 +284,9 @@ async def get_response[T: BaseModel](
     history: ResponseInputParam,
     *,
     text_format: type[T] | None = None,
+    # Set False for bookkeeping turns (e.g. `ask_next_checkin`) so they don't bump
+    # `last_run_at` and make the 24h blogging check think real work happened.
+    update_last_run: bool = True,
 ) -> tuple[Response | ParsedResponse[T], float]:
     """Run callable-ai on `history` under the employee's lock, checkpointing history & status to disk."""
     async with _get_lock(employee.id):
@@ -222,7 +312,7 @@ async def get_response[T: BaseModel](
             instructions = employee.instructions or None
             live_input = cast(
                 ResponseInputParam,
-                [_strip_for_llm(item) for item in base_history],
+                _optimize_llm_input(base_history),
             )
 
             async with get_client(ai_model) as client:
@@ -280,16 +370,25 @@ async def get_response[T: BaseModel](
         employee.total_cost_usd += turn_spend
         if is_hired:
             now_iso = utc_now_iso()
+            attention_note = _extract_attention_note(
+                getattr(final_response, "output_text", "") or ""
+            )
             employee.status = "active"
             employee.last_error = ""
-            employee.last_run_at = now_iso
+            if update_last_run:
+                employee.last_run_at = now_iso
+            if attention_note:
+                employee.attention_note = attention_note
             try:
                 # Reload before saving so concurrent permission/schedule edits aren't clobbered.
                 latest = hr.get_employee(employee.id)
                 latest.total_cost_usd += turn_spend
                 latest.status = "active"
                 latest.last_error = ""
-                latest.last_run_at = now_iso
+                if update_last_run:
+                    latest.last_run_at = now_iso
+                if attention_note:
+                    latest.attention_note = attention_note
                 hr.save_employee(latest)
             except ValueError:
                 pass

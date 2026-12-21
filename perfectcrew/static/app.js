@@ -351,6 +351,7 @@ function perfectCrewApp() {
 
     statusLabel(status) {
       if (status === "working") return "Working…";
+      if (status === "attention") return "Needs attention";
       if (status === "onboarding") return "Needs setup";
       if (status === "error") return "Error";
       return "Active";
@@ -746,6 +747,21 @@ function perfectCrewApp() {
       }
     },
 
+    async dismissAttention() {
+      if (!this.activeEmployee) return;
+      this.error = "";
+      try {
+        const data = await this.api(
+          `/api/employees/${this.activeEmployee.id}/attention`,
+          { method: "DELETE" }
+        );
+        this.activeEmployee = data.employee;
+        await this.loadEmployees();
+      } catch (err) {
+        this.error = err.message;
+      }
+    },
+
     async removeActiveEmployee() {
       if (!this.activeEmployee) return;
       try {
@@ -826,6 +842,7 @@ function perfectCrewApp() {
 
     statusPillClass(status) {
       if (status === "working") return "pill pill-working";
+      if (status === "attention") return "pill pill-attention";
       if (status === "onboarding") return "pill pill-onboarding";
       if (status === "error") return "pill pill-error";
       return "pill pill-active";

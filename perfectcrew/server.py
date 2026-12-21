@@ -27,7 +27,7 @@ from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
 from perfectcrew.core.llm_calls.auditions import JobBrief, audition_candidates
 from perfectcrew.core.llm_calls.checkin import run_checkin
 from perfectcrew.core.llm_calls.day_1 import hire_candidate, run_day1
-from perfectcrew.core.mcp_client import connect_mcp_server
+from perfectcrew.core.mcp_client import connect_mcp_server, format_mcp_error
 
 __all__ = ["app", "main"]
 
@@ -100,6 +100,8 @@ def _employee_payload(employee: Employee) -> dict[str, Any]:
         data["status"] = "working"
     elif employee.last_error and employee.status != "candidate":
         data["status"] = "error"
+    elif employee.attention_note and employee.status == "active":
+        data["status"] = "attention"
     return data
 
 
@@ -285,6 +287,7 @@ async def save_permissions(
 ) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     employee.permissions = permissions
+    employee.attention_note = ""
     hr.save_employee(employee)
     return {"employee": _employee_payload(employee)}
 
@@ -324,6 +327,7 @@ async def api_connect_mcp(
         srv.discovered_tools = tools
         srv.last_error = ""
         employee.permissions.mcp_servers[target_idx] = srv
+        employee.attention_note = ""
         hr.save_employee(employee)
         return {
             "connected": True,
@@ -332,13 +336,14 @@ async def api_connect_mcp(
             "employee": _employee_payload(employee),
         }
     except Exception as exc:
+        err_msg = format_mcp_error(exc)
         srv.connected = False
-        srv.last_error = f"{type(exc).__name__}: {exc}"
+        srv.last_error = err_msg
         employee.permissions.mcp_servers[target_idx] = srv
         hr.save_employee(employee)
         raise HTTPException(
             status_code=400,
-            detail=f"Failed to connect MCP '{srv.name}': {type(exc).__name__}: {exc}",
+            detail=f"Failed to connect MCP '{srv.name}': {err_msg}",
         ) from exc
 
 
@@ -366,10 +371,18 @@ async def api_open_browser(
             detail=f"Failed to open browser: {exc}",
         ) from exc
 
+    # Mark the requested browser login as granted and clear any pending attention banner
+    # (since the user just opened the browser), saving only if something actually changed.
+    dirty = False
     if matched_login is not None:
         if target_url:
             matched_login.url = target_url
         matched_login.granted = True
+        dirty = True
+    if employee.attention_note:
+        employee.attention_note = ""
+        dirty = True
+    if dirty:
         hr.save_employee(employee)
 
     return {
@@ -399,6 +412,9 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
         )
     if not payload.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    if employee.attention_note:
+        employee.attention_note = ""
+        hr.save_employee(employee)
     history = work.get_history(employee)
     history.append({"role": "user", "content": payload.message})
     try:
@@ -425,6 +441,14 @@ async def api_patch_avatar(
     if not 0 <= payload.avatar_id < avatars.AVATAR_COUNT:
         raise HTTPException(status_code=400, detail="Invalid avatar_id.")
     employee.avatar_id = payload.avatar_id
+    hr.save_employee(employee)
+    return {"employee": _employee_payload(employee)}
+
+
+@app.delete("/api/employees/{employee_id}/attention")
+async def api_dismiss_attention(employee_id: str) -> dict[str, Any]:
+    employee = _require_employee(employee_id)
+    employee.attention_note = ""
     hr.save_employee(employee)
     return {"employee": _employee_payload(employee)}
 
