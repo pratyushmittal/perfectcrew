@@ -1209,3 +1209,32 @@ async def test_attention_header_flag_dismiss_and_auto_clear(
         assert opened.status_code == 200
         assert opened.json()["employee"]["status"] == "active"
         assert opened.json()["employee"]["attention_note"] == ""
+
+
+def test_employee_ssh_public_key_endpoint(isolated_env: Path) -> None:
+    emp = Employee(
+        id="ssh-emp",
+        name="Astra",
+        role_title="Engineer",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    with TestClient(server.app) as client:
+        first = client.post(f"/api/employees/{emp.id}/ssh-key")
+        assert first.status_code == 200
+        pub_key = first.json()["public_key"]
+        assert pub_key.startswith("ssh-ed25519 ")
+        assert pub_key.endswith("astra@perfectcrew")
+
+        ssh_dir = emp.workspace_path / ".ssh"
+        priv_key = ssh_dir / "id_ed25519"
+        assert (ssh_dir.stat().st_mode & 0o777) == 0o700
+        assert (priv_key.stat().st_mode & 0o777) == 0o600
+
+        # Subsequent calls reuse the same keypair instead of regenerating
+        second = client.post(f"/api/employees/{emp.id}/ssh-key")
+        assert second.status_code == 200
+        assert second.json()["public_key"] == pub_key

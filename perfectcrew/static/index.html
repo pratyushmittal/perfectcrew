@@ -146,7 +146,7 @@
     <!-- 3. HIRE BRIEF (STEP 01) -->
     <section class="panel brief" x-show="view === 'hire'">
       <div class="stepbar">
-        <button class="back" @click="goOffice()" :disabled="loading">
+        <button class="back" @click="goOffice()" :disabled="isBusy('audition')">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
           <span>Crew</span>
         </button>
@@ -159,15 +159,15 @@
       <form class="form-stack" @submit.prevent="submitAudition()">
         <label>
           What should they own?
-          <textarea required :disabled="loading" x-model="brief.job_description" placeholder="I need a social media manager to plan posts and reply to customers."></textarea>
+          <textarea required :disabled="isBusy('audition')" x-model="brief.job_description" placeholder="I need a social media manager to plan posts and reply to customers."></textarea>
         </label>
         <label>
           What’s getting in the way?
-          <textarea required :disabled="loading" x-model="brief.current_struggle" placeholder="I’m missing questions and going weeks without posting."></textarea>
+          <textarea required :disabled="isBusy('audition')" x-model="brief.current_struggle" placeholder="I’m missing questions and going weeks without posting."></textarea>
         </label>
         <label>
           What would success look like?
-          <textarea required :disabled="loading" x-model="brief.success_definition" placeholder="Three posts a week and every customer gets a reply within a day."></textarea>
+          <textarea required :disabled="isBusy('audition')" x-model="brief.success_definition" placeholder="Three posts a week and every customer gets a reply within a day."></textarea>
         </label>
 
         <div class="actions">
@@ -175,9 +175,9 @@
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>
             <span>Set up interviews</span>
           </button>
-          <button type="submit" class="btn btn-primary" :disabled="loading">
-            <span x-show="loading" class="spinner"></span>
-            <span x-text="loading ? 'Interviewing…' : 'Interview candidates'"></span>
+          <button type="submit" class="btn btn-primary" :disabled="isBusy('audition')">
+            <span x-show="isBusy('audition')" class="spinner"></span>
+            <span x-text="isBusy('audition') ? 'Interviewing…' : 'Interview candidates'"></span>
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg>
           </button>
         </div>
@@ -187,7 +187,7 @@
     <!-- 4. CANDIDATE INTERVIEWS (STEP 02) -->
     <section class="panel interviews" x-show="view === 'candidates'">
       <div class="stepbar">
-        <button class="back" @click="view = 'hire'" :disabled="hiringCandidateId">
+        <button class="back" @click="view = 'hire'" :disabled="isAnyBusy('hire:')">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
           <span>Edit brief</span>
         </button>
@@ -231,9 +231,9 @@
             </template>
           </div>
 
-          <button class="btn btn-primary" :disabled="!cand.pitch || hiringCandidateId !== null" @click="hireCandidate(cand)">
-            <span x-show="hiringCandidateId === cand.id" class="spinner"></span>
-            <span x-text="hiringCandidateId === cand.id ? 'Hiring…' : 'Hire'"></span>
+          <button class="btn btn-primary" :disabled="!cand.pitch || isAnyBusy('hire:')" @click="hireCandidate(cand)">
+            <span x-show="isBusy('hire:' + cand.id)" class="spinner"></span>
+            <span x-text="isBusy('hire:' + cand.id) ? 'Hiring…' : 'Hire'"></span>
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg>
           </button>
         </article>
@@ -244,7 +244,7 @@
     <template x-if="view === 'permissions' && activeEmployee">
       <section class="panel permissions">
         <div class="stepbar">
-          <button class="back" :disabled="loading" @click="activeEmployee.status === 'onboarding' ? goOffice() : openEmployee(activeEmployee)">
+          <button class="back" :disabled="isBusy('day1')" @click="activeEmployee.status === 'onboarding' ? goOffice() : openEmployee(activeEmployee)">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
             <span x-text="activeEmployee.status === 'onboarding' ? 'Crew' : activeEmployee.name"></span>
           </button>
@@ -266,18 +266,18 @@
         <div class="perm-group">
           <div class="perm-group-header">
             <h2 class="perm-group-title"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plug"/></svg> MCP connections</h2>
-            <button class="btn btn-sm" @click="showAddMcp = !showAddMcp">+ Add Custom MCP</button>
+            <button class="btn btn-sm" @click="toggleAdd('mcp')">+ Add Custom MCP</button>
           </div>
 
-          <template x-if="showAddMcp">
+          <template x-if="adding === 'mcp'">
             <div class="perm-row">
-              <input type="text" x-model="newMcp.name" placeholder="Server name (e.g. GitHub)" />
+              <input type="text" x-model="draft.name" placeholder="Server name (e.g. GitHub)" />
               <div class="perm-controls">
-                <input type="text" x-model="newMcp.url" placeholder="https://mcp.example.com/mcp" />
-                <label><input type="checkbox" x-model="newMcp.oauth" /> OAuth</label>
+                <input type="text" x-model="draft.url" placeholder="https://mcp.example.com/mcp" />
+                <label><input type="checkbox" x-model="draft.oauth" /> OAuth</label>
               </div>
               <div class="actions">
-                <button class="btn btn-sm btn-ghost" @click="showAddMcp = false">Cancel</button>
+                <button class="btn btn-sm btn-ghost" @click="adding = ''">Cancel</button>
                 <button class="btn btn-sm btn-primary" @click="addCustomMcp()">Add MCP</button>
               </div>
             </div>
@@ -300,9 +300,9 @@
                   </div>
                   <p class="perm-why" x-text="srv.why_needed"></p>
                 </div>
-                <button class="btn" :class="srv.connected ? '' : 'btn-primary'" :disabled="connectingMcpId === srv.id" @click="connectMcp(srv)">
-                  <span x-show="connectingMcpId === srv.id" class="spinner"></span>
-                  <span x-text="connectingMcpId === srv.id ? 'Connecting…' : (srv.connected ? 'Reconnect' : 'Connect')"></span>
+                <button class="btn" :class="srv.connected ? '' : 'btn-primary'" :disabled="isBusy('mcp:' + srv.id)" @click="connectMcp(srv)">
+                  <span x-show="isBusy('mcp:' + srv.id)" class="spinner"></span>
+                  <span x-text="isBusy('mcp:' + srv.id) ? 'Connecting…' : (srv.connected ? 'Reconnect' : 'Connect')"></span>
                 </button>
               </div>
               <div class="perm-controls">
@@ -320,17 +320,17 @@
         <div class="perm-group">
           <div class="perm-group-header">
             <h2 class="perm-group-title"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#globe"/></svg> Browser logins</h2>
-            <button class="btn btn-sm" @click="showAddBrowser = !showAddBrowser">+ Add Website</button>
+            <button class="btn btn-sm" @click="toggleAdd('browser')">+ Add Website</button>
           </div>
 
-          <template x-if="showAddBrowser">
+          <template x-if="adding === 'browser'">
             <div class="perm-row">
               <div class="site-fields">
-                <input type="text" x-model="newBrowser.name" placeholder="Site name (e.g. X / Twitter)" />
-                <input type="text" x-model="newBrowser.url" placeholder="https://x.com/login" />
+                <input type="text" x-model="draft.name" placeholder="Site name (e.g. X / Twitter)" />
+                <input type="text" x-model="draft.url" placeholder="https://x.com/login" />
               </div>
               <div class="actions">
-                <button class="btn btn-sm btn-ghost" @click="showAddBrowser = false">Cancel</button>
+                <button class="btn btn-sm btn-ghost" @click="adding = ''">Cancel</button>
                 <button class="btn btn-sm btn-primary" @click="addCustomBrowserLogin()">Add Website</button>
               </div>
             </div>
@@ -353,9 +353,9 @@
                   </div>
                   <p class="perm-why" x-text="login.why_needed"></p>
                 </div>
-                <button class="btn" :class="login.granted ? '' : 'btn-primary'" :disabled="openingBrowserId === login.id" @click="openBrowserForLogin(login)">
-                  <span x-show="openingBrowserId === login.id" class="spinner"></span>
-                  <span x-text="openingBrowserId === login.id ? 'Opening…' : (login.granted ? 'Reopen Browser' : 'Open & Log In')"></span>
+                <button class="btn" :class="login.granted ? '' : 'btn-primary'" :disabled="isBusy('browser:' + login.id)" @click="openBrowser(login)">
+                  <span x-show="isBusy('browser:' + login.id)" class="spinner"></span>
+                  <span x-text="isBusy('browser:' + login.id) ? 'Opening…' : (login.granted ? 'Reopen Browser' : 'Open & Log In')"></span>
                 </button>
               </div>
               <div class="perm-controls">
@@ -370,21 +370,21 @@
         <div class="perm-group">
           <div class="perm-group-header">
             <h2 class="perm-group-title"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg> Local folders</h2>
-            <button class="btn btn-sm" @click="showAddDir = !showAddDir">+ Add Folder</button>
+            <button class="btn btn-sm" @click="toggleAdd('dir')">+ Add Folder</button>
           </div>
 
-          <template x-if="showAddDir">
+          <template x-if="adding === 'dir'">
             <div class="perm-row">
               <div class="folder-fields">
-                <input type="text" x-model="newDir.label" placeholder="Label (e.g. App Repo)" />
-                <input type="text" x-model="newDir.path" placeholder="/Users/.../myproject" />
-                <select x-model="newDir.access_mode">
+                <input type="text" x-model="draft.label" placeholder="Label (e.g. App Repo)" />
+                <input type="text" x-model="draft.path" placeholder="/Users/.../myproject" />
+                <select x-model="draft.access_mode">
                   <option value="read">Read only</option>
                   <option value="read_write">Read &amp; Write</option>
                 </select>
               </div>
               <div class="actions">
-                <button class="btn btn-sm btn-ghost" @click="showAddDir = false">Cancel</button>
+                <button class="btn btn-sm btn-ghost" @click="adding = ''">Cancel</button>
                 <button class="btn btn-sm btn-primary" @click="addCustomDir()">Add Folder</button>
               </div>
             </div>
@@ -421,7 +421,7 @@
           <button
             class="back danger"
             x-show="activeEmployee.status === 'onboarding'"
-            :disabled="loading"
+            :disabled="isBusy('day1')"
             @click="$refs.remove.showModal()"
           >
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
@@ -429,9 +429,9 @@
           </button>
           <button class="btn" x-show="activeEmployee.status === 'onboarding'" @click="savePermissions()">Save Permissions</button>
           <template x-if="activeEmployee.status === 'onboarding'">
-            <button class="btn btn-primary" :disabled="loading" @click="startDay1()">
-              <span x-show="loading" class="spinner"></span>
-              <span x-text="loading ? 'Starting…' : 'Start day one'"></span>
+            <button class="btn btn-primary" :disabled="isBusy('day1')" @click="startDay1()">
+              <span x-show="isBusy('day1')" class="spinner"></span>
+              <span x-text="isBusy('day1') ? 'Starting…' : 'Start day one'"></span>
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg>
             </button>
           </template>
@@ -476,15 +476,19 @@
               <button
                 class="btn"
                 x-show="activeEmployee.browser_port || (activeEmployee.permissions?.browser_logins || []).length"
-                :disabled="openingBrowserId === 'sidebar'"
-                @click="openActiveBrowser()"
+                :disabled="isBusy('browser:sidebar')"
+                @click="openBrowser()"
               >
                 <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#globe"/></svg>
-                <span x-text="openingBrowserId === 'sidebar' ? 'Opening…' : 'Open browser'"></span>
+                <span x-text="isBusy('browser:sidebar') ? 'Opening…' : 'Open browser'"></span>
               </button>
               <button class="btn" @click="openPermissionsForActive()">
                 <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#shield-check"/></svg>
                 <span>Permissions</span>
+              </button>
+              <button class="btn" @click="copyActiveSshKey()">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>
+                <span>Copy SSH key</span>
               </button>
             </div>
 
@@ -532,7 +536,7 @@
                       x-show="activeEmployee.schedule_enabled && !activeEmployee.next_run_at"
                     >Scheduling next check-in…</p>
                   </div>
-                  <button class="btn btn-primary btn-sm" :disabled="activeEmployee.status === 'working' || sendingChat" @click="triggerManualCheckin()">
+                  <button class="btn btn-primary btn-sm" :disabled="isActiveBusy()" @click="triggerManualCheckin()">
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>
                     <span>Run now</span>
                   </button>
@@ -584,7 +588,7 @@
                       </template>
                     </div>
                   </template>
-                  <template x-if="sendingChat">
+                  <template x-if="isActiveBusy()">
                     <div class="msg msg-assistant pending">
                       <span class="spinner"></span>
                       <span x-text="activeEmployee.name + ' is working…'"></span>
@@ -595,11 +599,11 @@
                 <form class="chat-composer" @submit.prevent="sendChat()">
                   <textarea
                     x-model="chatInput"
-                    :disabled="sendingChat || activeEmployee.status === 'working'"
-                    :placeholder="activeEmployee.status === 'working' ? (activeEmployee.name + ' is working…') : ('Message ' + activeEmployee.name + '…')"
+                    :disabled="isActiveBusy()"
+                    :placeholder="isActiveBusy() ? (activeEmployee.name + ' is working…') : ('Message ' + activeEmployee.name + '…')"
                     @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); sendChat(); }"
                   ></textarea>
-                  <button type="submit" class="btn btn-primary" :disabled="sendingChat || activeEmployee.status === 'working' || !chatInput.trim()" aria-label="Send message">
+                  <button type="submit" class="btn btn-primary" :disabled="isActiveBusy() || !chatInput.trim()" aria-label="Send message">
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#send-horizontal"/></svg>
                   </button>
                 </form>
@@ -638,7 +642,7 @@
       </label>
       <div class="actions">
         <button type="button" class="btn" @click="$refs.settings.close()">Cancel</button>
-        <button type="submit" class="btn btn-primary" :disabled="savingSettings" x-text="savingSettings ? 'Saving…' : 'Save settings'"></button>
+        <button type="submit" class="btn btn-primary" :disabled="isBusy('settings')" x-text="isBusy('settings') ? 'Saving…' : 'Save settings'"></button>
       </div>
     </form>
   </dialog>
@@ -656,7 +660,7 @@
       <template x-for="(label, idx) in avatarLabels()" :key="idx">
         <button
           @click="saveAvatar(idx)"
-          :disabled="savingAvatar"
+          :disabled="isBusy('avatar')"
           :aria-pressed="activeEmployee && activeEmployee.avatar_id === idx"
           :aria-label="label"
           :title="label"

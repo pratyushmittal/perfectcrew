@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
+import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -257,6 +259,37 @@ def save_next_run(
         save_employee(latest)
     except ValueError:
         pass
+
+
+def ensure_ssh_public_key(employee: Employee) -> str:
+    """Return this employee's workspace SSH public key, generating an ed25519 keypair on first use."""
+    ssh_dir = employee.workspace_path / ".ssh"
+    priv_path = ssh_dir / "id_ed25519"
+    pub_path = ssh_dir / "id_ed25519.pub"
+    if not (priv_path.is_file() and pub_path.is_file()):
+        ssh_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(ssh_dir, 0o700)
+        priv_path.unlink(missing_ok=True)
+        pub_path.unlink(missing_ok=True)
+        comment = f"{slugify(employee.name or employee.id)}@perfectcrew"
+        subprocess.run(
+            [
+                "ssh-keygen",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                comment,
+                "-f",
+                str(priv_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        os.chmod(priv_path, 0o600)
+    return pub_path.read_text(encoding="utf-8").strip()
 
 
 def get_blog_entries(employee: Employee, limit: int = 10) -> list[dict[str, str]]:

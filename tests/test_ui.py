@@ -1,0 +1,581 @@
+"""Playwright + pytest-bdd end-to-end browser tests for the Perfect Crew Web UI."""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import threading
+import time
+from collections.abc import Generator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from urllib.request import urlopen
+
+import pytest
+import uvicorn
+from playwright.sync_api import Browser, Page, expect, sync_playwright
+from pytest_bdd import given, parsers, scenarios, then, when
+
+from perfectcrew import server
+from perfectcrew.core import hr, work
+from perfectcrew.core.config import Config, load_config, save_config
+from perfectcrew.core.hr import Employee
+from perfectcrew.core.llm_calls.auditions import CandidatePitch, PermissionsPlan
+
+scenarios("features/office_ui.feature")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_for_server(base_url: str) -> None:
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(f"{base_url}/api/health", timeout=0.5) as resp:
+                if resp.status == 200:
+                    return
+        except OSError:
+            time.sleep(0.05)
+    raise RuntimeError(f"Test server at {base_url} did not start in time.")
+
+
+@pytest.fixture(scope="module")
+def browser() -> Generator[Browser, None, None]:
+    with sync_playwright() as pw:
+        try:
+            launched = pw.chromium.launch(headless=True, channel="chrome")
+        except Exception:
+            launched = pw.chromium.launch(headless=True)
+        yield launched
+        launched.close()
+
+
+@pytest.fixture
+def ui_ctx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    browser: Browser,
+) -> Generator[dict[str, Any], None, None]:
+    home = tmp_path / "perfectcrew-ui-home"
+    monkeypatch.setenv("PERFECTCREW_HOME", str(home))
+    monkeypatch.setattr(server, "_ENABLE_SCHEDULER", False)
+
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    uv_config = uvicorn.Config(
+        server.app,
+        host="127.0.0.1",
+        port=port,
+        log_level="error",
+        lifespan="on",
+    )
+    uv_server = uvicorn.Server(uv_config)
+    thread = threading.Thread(target=uv_server.run, daemon=True)
+    thread.start()
+    _wait_for_server(base_url)
+
+    context = browser.new_context(viewport={"width": 1280, "height": 840})
+    page = context.new_page()
+    errors: list[str] = []
+
+    def _on_page_error(exc: Exception) -> None:
+        errors.append(f"pageerror: {exc}")
+
+    def _on_console(msg: Any) -> None:
+        if msg.type == "error" or "Alpine Expression Error" in msg.text:
+            errors.append(f"console.{msg.type}: {msg.text}")
+
+    page.on("pageerror", _on_page_error)
+    page.on("console", _on_console)
+
+    state: dict[str, Any] = {
+        "base_url": base_url,
+        "page": page,
+        "errors": errors,
+        "monkeypatch": monkeypatch,
+        "home": home,
+    }
+    try:
+        yield state
+    finally:
+        context.close()
+        uv_server.should_exit = True
+        thread.join(timeout=5)
+
+
+def _install_mock_llms(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    slow_gate: threading.Event | None = None,
+    slow_employee_name: str | None = None,
+    slow_started: threading.Event | None = None,
+    slow_finished: threading.Event | None = None,
+) -> None:
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_structured_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        text_format: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        assert text_format is CandidatePitch
+        pitch = CandidatePitch(
+            employee_name="Maya" if "gpt" in ai_model.name else "Leo",
+            role_title="Operations Lead",
+            pitch_points=[
+                "Audit workflows daily.",
+                "Ship clean weekly summaries.",
+                "Keep everything organized.",
+            ],
+            permissions=PermissionsPlan(summary="Grant access to local docs."),
+        )
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": pitch.model_dump_json()}],
+            }
+        )
+        yield SimpleNamespace(output_parsed=pitch), 0.002
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        emp = hr.get_employee(prompt_cache_key)
+        last_user = str(input[-1].get("content", ""))
+        if slow_gate is not None and emp.name == slow_employee_name:
+            if slow_started is not None:
+                slow_started.set()
+            await asyncio.to_thread(slow_gate.wait, 10.0)
+            reply = f"{emp.name} reply: {last_user}"
+            if slow_finished is not None:
+                slow_finished.set()
+        else:
+            reply = f"{emp.name} reply: {last_user}"
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield SimpleNamespace(id="resp_ui", output_text=reply), 0.001
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(
+        work, "_callable_get_structured_response", fake_get_structured_response
+    )
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+
+# --- Given steps ---
+
+
+@given("an empty Perfect Crew office with no settings configured")
+def given_empty_unconfigured(ui_ctx: dict[str, Any]) -> None:
+    save_config(Config(openrouter_api_key="", openai_api_key="", about=""))
+
+
+@given("a configured Perfect Crew office with mocked LLM auditions")
+def given_configured_mocked(ui_ctx: dict[str, Any]) -> None:
+    save_config(
+        Config(
+            openrouter_api_key="sk-or-dummy-111111111111",
+            openai_api_key="",
+            about="Small indie studio.",
+        )
+    )
+    _install_mock_llms(ui_ctx["monkeypatch"])
+
+
+@given(
+    parsers.parse(
+        'a Perfect Crew office with active employees "{first}" and "{second}"'
+    )
+)
+def given_two_employees(ui_ctx: dict[str, Any], first: str, second: str) -> None:
+    save_config(
+        Config(
+            openrouter_api_key="sk-or-dummy-111111111111",
+            about="Small indie studio.",
+        )
+    )
+    for idx, name in enumerate([first, second]):
+        emp = Employee(
+            id=f"emp-{name.lower()}",
+            name=name,
+            role_title=f"{name} Role",
+            avatar_id=idx,
+            model_name="openai/gpt-6.3-astra",
+            status="active",
+        )
+        hr.save_employee(emp)
+
+
+@given(
+    parsers.parse(
+        'a Perfect Crew office with active employees "{first}" and "{second}" and a slow chat for "{slow_name}"'
+    )
+)
+def given_two_employees_with_slow_chat(
+    ui_ctx: dict[str, Any], first: str, second: str, slow_name: str
+) -> None:
+    given_two_employees(ui_ctx, first, second)
+    gate = threading.Event()
+    started = threading.Event()
+    finished = threading.Event()
+    ui_ctx["slow_gate"] = gate
+    ui_ctx["slow_started"] = started
+    ui_ctx["slow_finished"] = finished
+    _install_mock_llms(
+        ui_ctx["monkeypatch"],
+        slow_gate=gate,
+        slow_employee_name=slow_name,
+        slow_started=started,
+        slow_finished=finished,
+    )
+
+
+@given(parsers.parse('"{name}" is flagged with attention note "{note}"'))
+def given_attention_note(name: str, note: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    emp.attention_note = note
+    hr.save_employee(emp)
+
+
+# --- When steps ---
+
+
+@when("I open the app in the browser")
+def when_open_app(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.goto(ui_ctx["base_url"], wait_until="networkidle")
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('I open Settings and save "{about}" with an OpenRouter key'))
+def when_save_settings_with_key(ui_ctx: dict[str, Any], about: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Settings").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_be_visible()
+    dialog.locator("textarea").fill(about)
+    dialog.locator('input[type="password"]').first.fill("sk-or-dummy-000000000000")
+    dialog.get_by_role("button", name="Save settings").click()
+    expect(dialog).to_be_hidden()
+
+
+@when(parsers.parse('I reopen Settings and update About to "{about}" with blank keys'))
+def when_reopen_settings_blank_keys(ui_ctx: dict[str, Any], about: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Settings").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator('input[type="password"]').first).to_have_value("")
+    dialog.locator("textarea").fill(about)
+    dialog.get_by_role("button", name="Save settings").click()
+    expect(dialog).to_be_hidden()
+
+
+@when("I switch to the next scene backdrop")
+def when_next_scene(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    ui_ctx["prev_bg"] = page.locator(".stage-bg").get_attribute("src")
+    page.get_by_role("button", name="Next background").click()
+
+
+@when(parsers.parse('I press and click "{name}" on the scene stage'))
+def when_press_and_click_actor(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    actor = page.locator(".scene-actor", has_text=name)
+    before = actor.bounding_box()
+    assert before is not None
+    cx = before["x"] + before["width"] / 2
+    cy = before["y"] + before["height"] / 2
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    during = actor.bounding_box()
+    page.mouse.up()
+    assert during is not None
+    ui_ctx["actor_shift"] = (
+        abs((during["x"] + during["width"] / 2) - cx),
+        abs((during["y"] + during["height"] / 2) - cy),
+    )
+
+
+@when("I return to the crew view and switch to the Roster layout")
+def when_return_and_roster(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Crew").click()
+    page.get_by_role("button", name="Roster").click()
+    expect(page.locator(".roster")).to_be_visible()
+
+
+@when(parsers.parse('I filter the roster by "{query}"'))
+def when_filter_roster(ui_ctx: dict[str, Any], query: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_label("Search roster").fill(query)
+
+
+@when("I submit a job brief to interview candidates")
+def when_submit_brief(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Hire an agent").click()
+    expect(page.locator(".brief")).to_be_visible()
+    areas = page.locator(".brief textarea")
+    areas.nth(0).fill("Own weekly operations and reporting.")
+    areas.nth(1).fill("Manual updates slip every week.")
+    areas.nth(2).fill("Crisp weekly updates and alerts.")
+    page.get_by_role("button", name="Interview candidates").click()
+    expect(page.locator(".interviews")).to_be_visible()
+
+
+@when(parsers.parse('I hire candidate "{name}"'))
+def when_hire_candidate(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    card = page.locator("article.candidate", has_text=name)
+    card.get_by_role("button", name="Hire").click()
+    expect(page.locator(".permissions")).to_be_visible()
+
+
+@when("I discard the hire from onboarding")
+def when_discard_hire(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Discard hire").click()
+    dialog = page.locator("dialog[open]")
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="Remove agent").click()
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('I add a custom local folder "{label}" at "{path}" on onboarding'))
+def when_add_custom_folder(ui_ctx: dict[str, Any], label: str, path: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="+ Add Folder").click()
+    page.get_by_placeholder("Label (e.g. App Repo)").fill(label)
+    page.get_by_placeholder("/Users/.../myproject").fill(path)
+    page.get_by_role("button", name="Add Folder", exact=True).click()
+    expect(page.locator(".perm-name", has_text=label)).to_be_visible()
+
+
+@when("I start Day 1")
+def when_start_day1(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Start day one").click()
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('I reload and open "{name}"'))
+def when_reload_and_open(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.reload(wait_until="networkidle")
+    page.locator(".scene-actor", has_text=name).click()
+    expect(page.locator(".detail")).to_be_visible()
+
+
+@when("I dismiss the attention banner")
+def when_dismiss_attention(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".attention-banner").get_by_role("button", name="Dismiss").click()
+
+
+@when(parsers.parse("I pick avatar {avatar_id:d} in the avatar picker modal"))
+def when_pick_avatar(ui_ctx: dict[str, Any], avatar_id: int) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".profile .portrait").click()
+    dialog = page.locator("dialog.picker[open]")
+    expect(dialog).to_be_visible()
+    dialog.locator(".avatar-grid button").nth(avatar_id).click()
+    expect(dialog).to_be_hidden()
+
+
+@when(parsers.parse('I copy the SSH key for "{name}"'))
+def when_copy_ssh_key(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Copy SSH key").click()
+
+
+@when(parsers.parse('I click "{name}" on the scene stage and open the Chat tab'))
+def when_click_actor_and_chat(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".scene-actor", has_text=name).click()
+    expect(page.locator(".detail")).to_be_visible()
+    page.locator(".tabs").get_by_role("button", name="Chat").click()
+    expect(page.locator(".chat-panel")).to_be_visible()
+
+
+@when(parsers.parse('I send the chat message "{message}"'))
+def when_send_chat(ui_ctx: dict[str, Any], message: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".chat-composer textarea").fill(message)
+    page.get_by_role("button", name="Send message").click()
+
+
+@when(parsers.parse('I navigate back to the crew and open "{name}"\'s Chat tab'))
+def when_switch_to_other_chat(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    assert ui_ctx["slow_started"].wait(timeout=5.0)
+    page.get_by_role("button", name="Crew").click()
+    page.locator(".scene-actor", has_text=name).click()
+    expect(page.locator(".detail")).to_be_visible()
+    page.locator(".tabs").get_by_role("button", name="Chat").click()
+    expect(page.locator(".chat-panel")).to_be_visible()
+
+
+@when(parsers.parse('the slow chat for "{name}" finishes'))
+def when_slow_chat_finishes(ui_ctx: dict[str, Any], name: str) -> None:
+    ui_ctx["slow_gate"].set()
+    assert ui_ctx["slow_finished"].wait(timeout=5.0)
+    # Give the browser a moment to receive and process the background fetch response.
+    ui_ctx["page"].wait_for_timeout(300)
+
+
+# --- Then steps ---
+
+
+@then(
+    parsers.parse(
+        'the saved config still has OpenRouter configured and About "{about}"'
+    )
+)
+def then_config_persisted(about: str) -> None:
+    cfg = load_config()
+    assert cfg.openrouter_api_key == "sk-or-dummy-000000000000"
+    assert cfg.about == about
+
+
+@then(parsers.parse('I see "{first}" and "{second}" on the scene stage'))
+def then_see_two_on_scene(ui_ctx: dict[str, Any], first: str, second: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".scene-actor", has_text=first)).to_be_visible()
+    expect(page.locator(".scene-actor", has_text=second)).to_be_visible()
+
+
+@then("the active scene backdrop changes")
+def then_backdrop_changed(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    assert page.locator(".stage-bg").get_attribute("src") != ui_ctx["prev_bg"]
+
+
+@then(parsers.parse('"{name}" did not shift position on mouse press'))
+def then_actor_no_shift(ui_ctx: dict[str, Any], name: str) -> None:
+    dx, dy = ui_ctx["actor_shift"]
+    assert dx < 5 and dy < 5, f"Actor shifted on mousedown by ({dx:.1f}, {dy:.1f})px"
+
+
+@then(parsers.parse('I am on the detail page for "{name}"'))
+def then_on_detail(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".profile h1")).to_have_text(name)
+
+
+@then(parsers.parse('the roster shows only "{name}"'))
+def then_roster_shows_only(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    members = page.locator(".directory .member")
+    expect(members).to_have_count(1)
+    expect(members.first).to_contain_text(name)
+
+
+@then(parsers.parse('I see candidate "{name}" in the interview list'))
+def then_see_candidate(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator("article.candidate", has_text=name)).to_be_visible()
+
+
+@then(parsers.parse('I am on the onboarding screen for "{name}"'))
+def then_on_onboarding(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".permissions h1")).to_contain_text(name)
+
+
+@then("I return to the crew view with no hired employees")
+def then_no_employees(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".scene-actor")).to_have_count(0)
+    assert hr.get_employees() == []
+
+
+@then(parsers.parse('"{name}" appears on the scene stage'))
+def then_actor_on_stage(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".scene-actor", has_text=name)).to_be_visible()
+
+
+@then(parsers.parse('I see the attention banner "{note}"'))
+def then_see_attention(ui_ctx: dict[str, Any], note: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".attention-banner")).to_be_visible()
+    expect(page.locator(".attention-banner")).to_contain_text(note)
+
+
+@then("the attention banner is hidden")
+def then_attention_hidden(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".attention-banner")).to_be_hidden()
+
+
+@then(parsers.parse('"{name}" has avatar {avatar_id:d} persisted'))
+def then_avatar_persisted(name: str, avatar_id: int) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    assert emp.avatar_id == avatar_id
+
+
+@then(parsers.parse('a toast confirms "{name}"\'s SSH public key was copied'))
+def then_ssh_toast(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".toast")).to_contain_text(f"Copied {name}'s SSH public key")
+
+
+@then(parsers.parse('the chat view shows "{text}"'))
+def then_chat_shows_pending(ui_ctx: dict[str, Any], text: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".msg.pending")).to_contain_text(text)
+
+
+@then(parsers.parse('the chat composer for "{name}" is enabled and not marked working'))
+def then_chat_composer_enabled(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".profile h1")).to_have_text(name)
+    expect(page.locator(".chat-composer textarea")).to_be_enabled()
+    expect(page.locator(".msg.pending")).to_have_count(0)
+
+
+@then(parsers.parse('the chat feed for "{name}" shows the reply "{reply}"'))
+def then_chat_feed_reply(ui_ctx: dict[str, Any], name: str, reply: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".profile h1")).to_have_text(name)
+    expect(page.locator(".msg-assistant", has_text=reply)).to_be_visible()
+
+
+@then(parsers.parse('I am still viewing "{name}" with reply "{reply}"'))
+def then_still_viewing(ui_ctx: dict[str, Any], name: str, reply: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".profile h1")).to_have_text(name)
+    expect(page.locator(".msg-assistant", has_text=reply)).to_be_visible()
+
+
+@then("there are no browser console or page errors")
+def then_no_errors(ui_ctx: dict[str, Any]) -> None:
+    assert ui_ctx["errors"] == [], f"Browser errors: {ui_ctx['errors']}"

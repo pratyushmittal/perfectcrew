@@ -23,6 +23,23 @@ function pickNativeFolder() {
   });
 }
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+}
+
 function escapeHtml(text) {
   return String(text || "")
     .replace(/&/g, "&amp;")
@@ -205,6 +222,12 @@ const SCENES = [
   },
 ];
 
+const ADD_DEFAULTS = {
+  dir: { label: "", path: "", access_mode: "read" },
+  mcp: { name: "", url: "", oauth: true },
+  browser: { name: "", url: "" },
+};
+
 function perfectCrewApp() {
   const savedScene = localStorage.getItem("perfectcrew.scene");
   const initialScene = SCENES.some((s) => s.id === savedScene) ? savedScene : "loft";
@@ -213,64 +236,69 @@ function perfectCrewApp() {
   return {
     view: "office", // office | hire | candidates | permissions | employee
     officeLayout: savedLayout, // scene | roster
-    scenes: SCENES,
     sceneId: initialScene,
     rosterQuery: "",
     rosterStatus: "",
     detailTab: "blog", // blog | chat
 
-    loading: false,
+    busy: {}, // per-action in-flight flags (e.g. "audition", "chat:<id>", "mcp:<id>")
     error: "",
     notice: "",
 
     config: null,
-    settingsDraft: {
-      openrouterKey: "",
-      openaiKey: "",
-      about: "",
-    },
-    savingSettings: false,
-    savingAvatar: false,
-
+    settingsDraft: { openrouterKey: "", openaiKey: "", about: "" },
     employees: [],
-    pollTimer: null,
 
-    brief: {
-      job_description: "",
-      current_struggle: "",
-      success_definition: "",
-    },
+    brief: { job_description: "", current_struggle: "", success_definition: "" },
     candidates: [],
-    hiringCandidateId: null,
 
     activeEmployee: null,
     activeBlogEntries: [],
     activeMessages: [],
-    connectingMcpId: null,
-    openingBrowserId: null,
-    newDir: { label: "", path: "", access_mode: "read" },
-    newMcp: { name: "", url: "", oauth: true },
-    newBrowser: { name: "", url: "" },
-    showAddDir: false,
-    showAddMcp: false,
-    showAddBrowser: false,
-
+    adding: "", // "" | "mcp" | "browser" | "dir"
+    draft: {},
     chatInput: "",
-    sendingChat: false,
 
     async init() {
       await Promise.all([this.loadConfig(), this.loadEmployees()]);
-      this.pollTimer = setInterval(() => this.pollBackground(), 4000);
+      setInterval(() => this.pollBackground(), 4000);
+    },
+
+    isBusy(key) {
+      return Boolean(this.busy[key]);
+    },
+
+    isAnyBusy(prefix) {
+      return Object.keys(this.busy).some((k) => k.startsWith(prefix));
+    },
+
+    isActiveBusy() {
+      const emp = this.activeEmployee;
+      return Boolean(emp && (emp.status === "working" || this.isBusy(`chat:${emp.id}`)));
+    },
+
+    async runBusy(key, fn) {
+      if (this.busy[key]) return;
+      this.error = "";
+      this.busy = { ...this.busy, [key]: true };
+      try {
+        return await fn();
+      } catch (err) {
+        this.error = err.message;
+      } finally {
+        const next = { ...this.busy };
+        delete next[key];
+        this.busy = next;
+      }
     },
 
     currentScene() {
-      return this.scenes.find((s) => s.id === this.sceneId) || this.scenes[0];
+      return SCENES.find((s) => s.id === this.sceneId) || SCENES[0];
     },
 
     stepScene(delta) {
-      const idx = this.scenes.findIndex((s) => s.id === this.sceneId);
-      const next = (idx + delta + this.scenes.length) % this.scenes.length;
-      this.sceneId = this.scenes[next].id;
+      const idx = SCENES.findIndex((s) => s.id === this.sceneId);
+      this.sceneId = SCENES[(idx + delta + SCENES.length) % SCENES.length].id;
       localStorage.setItem("perfectcrew.scene", this.sceneId);
     },
 
@@ -324,9 +352,8 @@ function perfectCrewApp() {
     },
 
     async saveAvatar(avatarId) {
-      if (!this.activeEmployee || this.savingAvatar) return;
-      this.savingAvatar = true;
-      try {
+      if (!this.activeEmployee) return;
+      await this.runBusy("avatar", async () => {
         const data = await this.api(`/api/employees/${this.activeEmployee.id}/avatar`, {
           method: "PATCH",
           body: JSON.stringify({ avatar_id: avatarId }),
@@ -334,11 +361,7 @@ function perfectCrewApp() {
         this.activeEmployee = data.employee;
         this.$refs.picker?.close();
         await this.loadEmployees();
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.savingAvatar = false;
-      }
+      });
     },
 
     modelAndCost(person) {
@@ -364,10 +387,6 @@ function perfectCrewApp() {
 
     hasAbout() {
       return Boolean(this.config?.configured?.about);
-    },
-
-    workingCount() {
-      return this.employees.filter((e) => e.status === "working").length;
     },
 
     async api(url, options = {}) {
@@ -400,15 +419,22 @@ function perfectCrewApp() {
     },
 
     async pollBackground() {
-      if (this.view === "office" || this.workingCount() > 0) {
+      if (this.view === "office" || this.employees.some((e) => e.status === "working")) {
         await this.loadEmployees();
       }
-      if (this.view === "employee" && this.activeEmployee && !this.sendingChat) {
+      const polledId = this.activeEmployee?.id;
+      if (this.view === "employee" && polledId && !this.isBusy(`chat:${polledId}`)) {
         try {
-          const data = await this.api(`/api/employees/${this.activeEmployee.id}`);
-          this.activeEmployee = data.employee;
-          this.activeBlogEntries = data.blog_entries || [];
-          this.activeMessages = historyToMessages(data.history || []);
+          const data = await this.api(`/api/employees/${polledId}`);
+          if (
+            this.view === "employee" &&
+            this.activeEmployee?.id === polledId &&
+            !this.isBusy(`chat:${polledId}`)
+          ) {
+            this.activeEmployee = data.employee;
+            this.activeBlogEntries = data.blog_entries || [];
+            this.activeMessages = historyToMessages(data.history || []);
+          }
         } catch (_) {}
       }
     },
@@ -416,6 +442,7 @@ function perfectCrewApp() {
     goOffice() {
       this.error = "";
       this.notice = "";
+      this.adding = "";
       this.view = "office";
       this.loadEmployees();
     },
@@ -444,47 +471,39 @@ function perfectCrewApp() {
         this.error = "Please answer all 3 questions so candidates can pitch properly.";
         return;
       }
-      this.loading = true;
-      try {
+      await this.runBusy("audition", async () => {
         const data = await this.api("/api/hire/audition", {
           method: "POST",
           body: JSON.stringify(this.brief),
         });
         this.candidates = data.candidates || [];
         this.view = "candidates";
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.loading = false;
-      }
+      });
     },
 
     async hireCandidate(candidate) {
-      this.error = "";
-      this.hiringCandidateId = candidate.id;
-      try {
+      await this.runBusy(`hire:${candidate.id}`, async () => {
         const data = await this.api("/api/hire/select", {
           method: "POST",
           body: JSON.stringify({ employee_id: candidate.id }),
         });
         this.activeEmployee = data.employee;
+        this.adding = "";
         this.view = "permissions";
         await this.loadEmployees();
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.hiringCandidateId = null;
-      }
+      });
     },
 
     async openEmployee(emp) {
       this.error = "";
       this.notice = "";
+      this.adding = "";
       try {
         const data = await this.api(`/api/employees/${emp.id}`);
         this.activeEmployee = data.employee;
         this.activeBlogEntries = data.blog_entries || [];
         this.activeMessages = historyToMessages(data.history || []);
+        this.chatInput = "";
         if (this.activeEmployee.status === "onboarding") {
           this.view = "permissions";
         } else {
@@ -508,10 +527,36 @@ function perfectCrewApp() {
       }
     },
 
+    async copyActiveSshKey() {
+      if (!this.activeEmployee) return;
+      this.error = "";
+      this.notice = "";
+      try {
+        const data = await this.api(`/api/employees/${this.activeEmployee.id}/ssh-key`, {
+          method: "POST",
+        });
+        await copyTextToClipboard(data.public_key);
+        this.notice = `Copied ${this.activeEmployee.name}'s SSH public key to clipboard.`;
+      } catch (err) {
+        this.error = err.message;
+      }
+    },
+
     openPermissionsForActive() {
       this.error = "";
       this.notice = "";
+      this.adding = "";
       this.view = "permissions";
+    },
+
+    toggleAdd(kind) {
+      if (this.adding === kind) {
+        this.adding = "";
+        this.draft = {};
+      } else {
+        this.adding = kind;
+        this.draft = { ...ADD_DEFAULTS[kind] };
+      }
     },
 
     async chooseFolderFor(dirItem) {
@@ -526,104 +571,77 @@ function perfectCrewApp() {
     },
 
     addCustomDir() {
-      if (!this.newDir.label.trim() || !this.newDir.path.trim()) return;
-      const id = "dir_" + Math.random().toString(36).slice(2, 7);
+      if (!this.draft.label?.trim() || !this.draft.path?.trim()) return;
       this.activeEmployee.permissions.directories.push({
-        id,
-        label: this.newDir.label.trim(),
+        id: "dir_" + Math.random().toString(36).slice(2, 7),
+        label: this.draft.label.trim(),
         why_needed: "Added manually",
-        access_mode: this.newDir.access_mode,
-        path: this.newDir.path.trim(),
+        access_mode: this.draft.access_mode || "read",
+        path: this.draft.path.trim(),
         granted: true,
       });
-      this.newDir = { label: "", path: "", access_mode: "read" };
-      this.showAddDir = false;
+      this.adding = "";
+      this.draft = {};
       this.savePermissions(true);
     },
 
     addCustomMcp() {
-      if (!this.newMcp.name.trim()) return;
-      const id = this.newMcp.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_|_$/g, "") || ("mcp_" + Math.random().toString(36).slice(2, 6));
+      if (!this.draft.name?.trim()) return;
+      const id =
+        this.draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") ||
+        ("mcp_" + Math.random().toString(36).slice(2, 6));
       this.activeEmployee.permissions.mcp_servers.push({
         id,
-        name: this.newMcp.name.trim(),
+        name: this.draft.name.trim(),
         why_needed: "Added manually",
-        url: this.newMcp.url.trim(),
-        oauth: this.newMcp.oauth,
+        url: (this.draft.url || "").trim(),
+        oauth: Boolean(this.draft.oauth),
         enabled: false,
         connected: false,
         discovered_tools: [],
         last_error: "",
       });
-      this.newMcp = { name: "", url: "", oauth: true };
-      this.showAddMcp = false;
+      this.adding = "";
+      this.draft = {};
       this.savePermissions(true);
     },
 
     addCustomBrowserLogin() {
-      if (!this.newBrowser.name.trim() || !this.newBrowser.url.trim()) return;
-      const id = this.newBrowser.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_|_$/g, "") || ("site_" + Math.random().toString(36).slice(2, 6));
+      if (!this.draft.name?.trim() || !this.draft.url?.trim()) return;
+      const id =
+        this.draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") ||
+        ("site_" + Math.random().toString(36).slice(2, 6));
       if (!this.activeEmployee.permissions.browser_logins) {
         this.activeEmployee.permissions.browser_logins = [];
       }
       this.activeEmployee.permissions.browser_logins.push({
         id,
-        name: this.newBrowser.name.trim(),
-        url: this.newBrowser.url.trim(),
+        name: this.draft.name.trim(),
+        url: this.draft.url.trim(),
         why_needed: "Added manually",
         granted: false,
       });
-      this.newBrowser = { name: "", url: "" };
-      this.showAddBrowser = false;
+      this.adding = "";
+      this.draft = {};
       this.savePermissions(true);
     },
 
-    async openBrowserForLogin(login) {
+    async openBrowser(login = null) {
       if (!this.activeEmployee) return;
-      this.error = "";
       this.notice = "";
-      this.openingBrowserId = login.id;
-      try {
-        await this.savePermissions(true);
+      const key = `browser:${login ? login.id : "sidebar"}`;
+      await this.runBusy(key, async () => {
+        if (login) await this.savePermissions(true);
+        const body = login ? { login_id: login.id, url: login.url } : {};
         const data = await this.api(
           `/api/employees/${this.activeEmployee.id}/browser/open`,
-          {
-            method: "POST",
-            body: JSON.stringify({ login_id: login.id, url: login.url }),
-          }
+          { method: "POST", body: JSON.stringify(body) }
         );
         this.activeEmployee = data.employee;
-        this.notice = `Opened ${this.activeEmployee.name}'s Chrome profile at ${login.url}. Sign in there and leave Chrome open.`;
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.openingBrowserId = null;
-      }
-    },
-
-    async openActiveBrowser() {
-      if (!this.activeEmployee) return;
-      this.error = "";
-      this.notice = "";
-      this.openingBrowserId = "sidebar";
-      try {
-        const data = await this.api(
-          `/api/employees/${this.activeEmployee.id}/browser/open`,
-          { method: "POST", body: JSON.stringify({}) }
-        );
-        this.activeEmployee = data.employee;
-        this.notice = `Opened ${this.activeEmployee.name}'s Chrome profile (${data.cdp_url}).`;
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.openingBrowserId = null;
-      }
+        this.notice = login
+          ? `Opened ${this.activeEmployee.name}'s Chrome profile at ${login.url}. Sign in there and leave Chrome open.`
+          : `Opened ${this.activeEmployee.name}'s Chrome profile (${data.cdp_url}).`;
+      });
     },
 
     async savePermissions(silent = false) {
@@ -646,53 +664,42 @@ function perfectCrewApp() {
     },
 
     async connectMcp(server) {
-      this.error = "";
       this.notice = "";
-      this.connectingMcpId = server.id;
-      try {
-        const data = await this.api(
-          `/api/employees/${this.activeEmployee.id}/mcp/${server.id}/connect`,
-          {
-            method: "POST",
-            body: JSON.stringify({ server }),
-          }
-        );
-        this.activeEmployee = data.employee;
-        this.notice = `Connected to ${server.name} (${data.tools.length} tools discovered).`;
-      } catch (err) {
-        this.error = err.message;
+      await this.runBusy(`mcp:${server.id}`, async () => {
         try {
-          const latest = await this.api(`/api/employees/${this.activeEmployee.id}`);
-          this.activeEmployee = latest.employee;
-        } catch (_) {}
-      } finally {
-        this.connectingMcpId = null;
-      }
+          const data = await this.api(
+            `/api/employees/${this.activeEmployee.id}/mcp/${server.id}/connect`,
+            { method: "POST", body: JSON.stringify({ server }) }
+          );
+          this.activeEmployee = data.employee;
+          this.notice = `Connected to ${server.name} (${data.tools.length} tools discovered).`;
+        } catch (err) {
+          try {
+            const latest = await this.api(`/api/employees/${this.activeEmployee.id}`);
+            this.activeEmployee = latest.employee;
+          } catch (_) {}
+          throw err;
+        }
+      });
     },
 
     async startDay1() {
       this.error = "";
       if (!(await this.savePermissions(true))) return;
-      this.loading = true;
-      try {
+      await this.runBusy("day1", async () => {
         await this.api(`/api/employees/${this.activeEmployee.id}/day1`, {
           method: "POST",
         });
         this.view = "office";
         await this.loadEmployees();
         this.notice = `${this.activeEmployee.name} has started Day 1! Click their avatar anytime to watch progress.`;
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.loading = false;
-      }
+      });
     },
 
     async sendChat() {
       const text = this.chatInput.trim();
-      if (!text || this.sendingChat || !this.activeEmployee) return;
-      this.error = "";
-      this.sendingChat = true;
+      const empId = this.activeEmployee?.id;
+      if (!text || !empId || this.isActiveBusy()) return;
       this.chatInput = "";
       this.activeMessages.push({
         id: "tmp_" + Date.now(),
@@ -701,20 +708,19 @@ function perfectCrewApp() {
         timestamp: new Date().toISOString(),
       });
       this.$nextTick(() => this.scrollChatBottom());
-      try {
-        const data = await this.api(`/api/employees/${this.activeEmployee.id}/chat`, {
+      await this.runBusy(`chat:${empId}`, async () => {
+        const data = await this.api(`/api/employees/${empId}/chat`, {
           method: "POST",
           body: JSON.stringify({ message: text }),
         });
-        this.activeEmployee = data.employee;
-        this.activeBlogEntries = data.blog_entries || this.activeBlogEntries;
-        this.activeMessages = historyToMessages(data.history || []);
-        this.$nextTick(() => this.scrollChatBottom());
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.sendingChat = false;
-      }
+        if (this.activeEmployee?.id === empId) {
+          this.activeEmployee = data.employee;
+          this.activeBlogEntries = data.blog_entries || this.activeBlogEntries;
+          this.activeMessages = historyToMessages(data.history || []);
+          this.$nextTick(() => this.scrollChatBottom());
+        }
+        await this.loadEmployees();
+      });
     },
 
     async triggerManualCheckin() {
@@ -802,9 +808,7 @@ function perfectCrewApp() {
     },
 
     async saveSettings() {
-      this.savingSettings = true;
-      this.error = "";
-      try {
+      await this.runBusy("settings", async () => {
         this.config = await this.api("/api/config", {
           method: "PUT",
           body: JSON.stringify({
@@ -815,11 +819,7 @@ function perfectCrewApp() {
         });
         this.$refs.settings?.close();
         this.notice = "Settings saved.";
-      } catch (err) {
-        this.error = err.message;
-      } finally {
-        this.savingSettings = false;
-      }
+      });
     },
 
     renderMd(text) {

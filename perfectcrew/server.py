@@ -274,6 +274,18 @@ async def open_employee_workspace(employee_id: str) -> dict[str, str]:
     return {"opened": str(workspace)}
 
 
+@app.post("/api/employees/{employee_id}/ssh-key")
+async def api_employee_ssh_key(employee_id: str) -> dict[str, str]:
+    employee = _require_employee(employee_id)
+    try:
+        public_key = await asyncio.to_thread(hr.ensure_ssh_public_key, employee)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to prepare SSH key: {exc}"
+        ) from exc
+    return {"public_key": public_key}
+
+
 @app.delete("/api/employees/{employee_id}")
 async def delete_employee(employee_id: str) -> dict[str, bool]:
     if not hr.delete_employee(employee_id):
