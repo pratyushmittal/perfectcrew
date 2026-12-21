@@ -210,11 +210,11 @@ async def update_config(payload: _ConfigUpdateRequest) -> dict[str, Any]:
     cfg = load_config()
     if payload.openrouter_api_key is not None:
         val = payload.openrouter_api_key.strip()
-        if "..." not in val and "••••" not in val:
+        if val and "..." not in val and "••••" not in val:
             cfg.openrouter_api_key = val
     if payload.openai_api_key is not None:
         val = payload.openai_api_key.strip()
-        if "..." not in val and "••••" not in val:
+        if val and "..." not in val and "••••" not in val:
             cfg.openai_api_key = val
     if payload.about is not None:
         cfg.about = payload.about.strip()

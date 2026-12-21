@@ -778,8 +778,8 @@ function perfectCrewApp() {
       this.error = "";
       const cfg = this.config || {};
       this.settingsDraft = {
-        openrouterKey: cfg.openrouter_api_key || "",
-        openaiKey: cfg.openai_api_key || "",
+        openrouterKey: "",
+        openaiKey: "",
         about: cfg.about || "",
       };
       this.$refs.settings?.showModal();

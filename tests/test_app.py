@@ -71,6 +71,19 @@ def test_static_ui_and_config_redaction(isolated_env: Path) -> None:
         assert "000000000000" not in cfg_resp["openrouter_api_key"]
         assert len(cfg_resp["models"]) == len(ai_models.AUDITION_MODELS)
 
+        # Updating `about` with blank API key fields keeps existing saved keys intact.
+        updated = client.put(
+            "/api/config",
+            json={
+                "openrouter_api_key": "",
+                "openai_api_key": "",
+                "about": "Updated studio bio.",
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["configured"]["openrouter"] is True
+        assert updated.json()["about"] == "Updated studio bio."
+
 
 def test_full_hiring_permissions_day1_and_chat_flow(
     isolated_env: Path,
