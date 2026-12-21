@@ -549,7 +549,6 @@ def test_file_serving_blocks_prefix_traversal_and_missing_employee(
         role_title="Security Officer",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
     )
     hr.save_employee(emp)
@@ -601,7 +600,6 @@ def test_startup_resumes_interrupted_employee_when_scheduler_enabled(
         role_title="Security Officer",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
     )
     hr.save_employee(emp)
@@ -657,7 +655,6 @@ async def test_scheduler_triggers_checkin_reschedule_and_daily_blog(
         role_title="Security Officer",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
         last_run_at=(now - timedelta(hours=1)).isoformat(),
         next_run_at=(now - timedelta(minutes=1)).isoformat(),
@@ -735,7 +732,6 @@ async def test_get_response_closes_dangling_tool_calls_before_replay(
         role_title="Security Officer",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
     )
     hr.save_employee(emp)
@@ -787,7 +783,6 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
         role_title="Security Officer",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
     )
     hr.save_employee(emp)
@@ -1135,7 +1130,6 @@ async def test_attention_header_flag_dismiss_and_auto_clear(
         role_title="Social Media Manager",
         avatar_id=0,
         model_name="openai/gpt-6.3-astra",
-        instructions="You are Maya.",
         status="active",
     )
     hr.save_employee(emp)

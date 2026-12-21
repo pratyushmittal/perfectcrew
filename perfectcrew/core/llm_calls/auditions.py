@@ -23,10 +23,6 @@ from perfectcrew.core.hr import (
 
 logger = logging.getLogger("perfectcrew.llm_calls.auditions")
 
-_CANDIDATE_INSTRUCTIONS = (
-    "You are a job candidate applying for a position in a small indie-organisation."
-)
-
 
 @dataclass
 class JobBrief:
@@ -152,8 +148,6 @@ async def _audition_candidate(
         avatar_id=avatar_id,
         audition_batch_id=batch_id,
     )
-    employee.instructions = _CANDIDATE_INSTRUCTIONS
-    hr.save_employee(employee)
 
     pitch_dict: dict[str, Any] | None = None
     try:
