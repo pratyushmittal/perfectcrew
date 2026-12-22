@@ -216,6 +216,7 @@ body:not(.inside) .layout-switch button[aria-pressed="true"] { background: #115f
 .scene-actor:active:enabled {
   transform: translate(-50%, -90%) scale(.97);
 }
+.scene-actor[data-status="attention"] { z-index: 95 !important; }
 .scene-actor:hover,
 .scene-actor:focus-visible { z-index: 101 !important; }
 
@@ -284,12 +285,29 @@ body:not(.inside) .layout-switch button[aria-pressed="true"] { background: #115f
   font-weight: 500;
   font-size: 13px;
   max-width: min(230px, 65vw);
+  overflow-wrap: anywhere;
   text-align: center;
   pointer-events: none;
 }
 .scene-actor.upper .agent-detail { top: calc(100% + 8px); bottom: auto; }
 .agent-detail small { display: block; font-size: 12px; font-weight: 600; color: #106b66; margin-top: 2px; }
-.scene-actor:is(:hover, :focus-visible) .agent-detail { display: block; width: max-content; }
+.scene-actor:is(:hover, :focus-visible, [data-status="attention"]) .agent-detail {
+  display: block;
+  width: max-content;
+}
+.scene-actor[data-status="attention"] .agent-detail {
+  box-shadow: 0 0 0 2px #f2a154, 0 4px 12px #4221122e;
+}
+.scene-actor[data-status="attention"] .agent-detail small {
+  color: #b44c19;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.scene-actor[data-status="attention"]:is(:hover, :focus-visible) .agent-detail small {
+  -webkit-line-clamp: unset;
+}
 
 /* Roster view */
 .roster {

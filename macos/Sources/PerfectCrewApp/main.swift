@@ -2,22 +2,47 @@ import AppKit      // macOS desktop UI framework (NSApplication, NSWindow, NSMen
 import Foundation  // Core utilities (Process, URL, FileManager, URLSession)
 import WebKit      // Embedded Safari engine (WKWebView) + JS<->Swift message bridge
 
+private struct EmployeesResponse: Decodable, Sendable {
+    let employees: [EmployeeStatus]
+}
+
+private struct EmployeeStatus: Decodable, Sendable, Equatable {
+    let name: String
+    let status: String
+    let attentionNote: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, status
+        case attentionNote = "attention_note"
+    }
+
+    var needsAttention: Bool {
+        status == "attention" || status == "error"
+    }
+}
+
 /// Main application controller for the native macOS shell.
 ///
 /// Swift / AppKit concepts used here:
 /// - `@MainActor`: guarantees all properties & methods run on the UI (main) thread,
 ///   which AppKit and WebKit require.
 /// - `NSObject`: base class required by Objective-C protocols like `NSApplicationDelegate`.
-/// - `NSApplicationDelegate`: receives app lifecycle callbacks (launch, quit, window close).
+/// - `NSApplicationDelegate`: receives app lifecycle callbacks (launch, quit, reopen).
+/// - `NSWindowDelegate`: intercepts window close (`×` / Cmd+W) so it hides to the menu bar.
+/// - `NSMenuDelegate`: refreshes the menu bar dropdown right before it opens.
 /// - `WKScriptMessageHandler`: receives `window.webkit.messageHandlers.perfectcrew.postMessage(...)`
 ///   calls sent from our Alpine.js frontend.
 @MainActor
-final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
-    // `!` means "implicitly unwrapped optional": nil at init, guaranteed non-nil once `setupWindow()` runs.
+final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKScriptMessageHandler {
+    // `!` means "implicitly unwrapped optional": nil at init, guaranteed non-nil once setup runs.
     private var window: NSWindow!
     private var webView: WKWebView!
+    private var statusItem: NSStatusItem!
+    private var statusMenu: NSMenu!
     // `?` means optional: holds the spawned `uv run perfectcrew` child process, or nil if external/stopped.
     private var backendProcess: Process?
+    private var statusPollTask: Task<Void, Never>?
+    private var employees: [EmployeeStatus] = []
     private let port: Int
     private let projectRoot: URL
 
@@ -44,20 +69,56 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
     /// Called by AppKit once the macOS app finishes starting.
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenu()
+        setupStatusItem()
         setupWindow()
         startBackendAndLoad()
         // Bring the app window to the front even when launched from a terminal (`just run`).
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Called by AppKit right before the app exits; ensures the child Python server is stopped.
+    /// Called by AppKit right before the app exits; ensures the poller and child Python server stop cleanly.
     func applicationWillTerminate(_ notification: Notification) {
+        statusPollTask?.cancel()
+        statusPollTask = nil
         stopBackend()
     }
 
-    /// Quit the app (and trigger `applicationWillTerminate`) when the user closes the window.
+    /// Keep the app alive in the menu bar when the main window is hidden/closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    /// Re-open the main window if the app is reopened via Dock or Spotlight.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            showWindow()
+        }
+        return true
+    }
+
+    /// Intercept the window close button (`×`) so it hides to the menu bar instead of destroying the WebView.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hideToMenuBar()
+        return false
+    }
+
+    /// Builds a menu item targeting `self` (or a disabled info label when `action` is nil).
+    private func makeMenuItem(
+        _ title: String,
+        action: Selector? = nil,
+        keyEquivalent: String = "",
+        modifiers: NSEvent.ModifierFlags? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        if action != nil {
+            item.target = self
+        } else {
+            item.isEnabled = false
+        }
+        if let modifiers {
+            item.keyEquivalentModifierMask = modifiers
+        }
+        return item
     }
 
     /// Builds the macOS menu bar programmatically (since we have no Xcode storyboard/nib).
@@ -69,12 +130,20 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         // `#selector(...)` references an `@objc`-exposed method invoked when the menu item or shortcut fires.
-        appMenu.addItem(withTitle: "Reload", action: #selector(reloadWebView), keyEquivalent: "r")
+        appMenu.addItem(makeMenuItem("Reload", action: #selector(reloadWebView), keyEquivalent: "r"))
         appMenu.addItem(.separator())
+        // Cmd+W and Cmd+Q both hide the window into the menu bar (and out of Cmd+Tab) so agents keep running.
+        appMenu.addItem(makeMenuItem("Hide to Menu Bar", action: #selector(hideToMenuBar), keyEquivalent: "q"))
+        appMenu.addItem(makeMenuItem("Close Window", action: #selector(hideToMenuBar), keyEquivalent: "w"))
+        appMenu.addItem(.separator())
+        // Cmd+Option+Q (or the menu bar dropdown's Quit item) actually terminates the app and backend.
         appMenu.addItem(
-            withTitle: "Quit Perfect Crew",
-            action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q"
+            makeMenuItem(
+                "Quit Perfect Crew",
+                action: #selector(quitApp),
+                keyEquivalent: "q",
+                modifiers: [.command, .option]
+            )
         )
         appMenuItem.submenu = appMenu
 
@@ -95,6 +164,98 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         NSApp.mainMenu = mainMenu
     }
 
+    /// Creates the persistent macOS menu bar icon and attaches a live-updated dropdown menu.
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusMenu = NSMenu()
+        statusMenu.delegate = self
+        statusItem.menu = statusMenu
+        updateStatusBarIcon()
+    }
+
+    /// Updates the menu bar icon and tooltip based on whether any employee currently needs attention.
+    private func updateStatusBarIcon() {
+        guard let button = statusItem.button else { return }
+        let attentionList = employees.filter(\.needsAttention)
+
+        if !attentionList.isEmpty {
+            let symbol = NSImage(
+                systemSymbolName: "bell.badge.fill",
+                accessibilityDescription: "Perfect Crew — Attention Needed"
+            )
+            let config = NSImage.SymbolConfiguration(hierarchicalColor: .systemOrange)
+            let colored = symbol?.withSymbolConfiguration(config)
+            colored?.isTemplate = false
+            button.image = colored
+            let names = attentionList.map(\.name).joined(separator: ", ")
+            button.toolTip = "Perfect Crew — Needs attention: \(names)"
+        } else {
+            let symbol = NSImage(
+                systemSymbolName: "person.2.fill",
+                accessibilityDescription: "Perfect Crew"
+            )
+            // Template images automatically match macOS light/dark menu bar appearances.
+            symbol?.isTemplate = true
+            button.image = symbol
+            let workingCount = employees.filter { $0.status == "working" }.count
+            if workingCount > 0 {
+                button.toolTip = "Perfect Crew — \(workingCount) working"
+            } else {
+                button.toolTip = "Perfect Crew"
+            }
+        }
+    }
+
+    /// Rebuilds the menu bar dropdown right before macOS displays it so status is always current.
+    func menuWillOpen(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        if window.isVisible {
+            menu.addItem(makeMenuItem("Show Perfect Crew", action: #selector(showWindow)))
+            menu.addItem(makeMenuItem("Hide to Menu Bar", action: #selector(hideToMenuBar)))
+        } else {
+            menu.addItem(makeMenuItem("Open Perfect Crew", action: #selector(showWindow)))
+        }
+
+        menu.addItem(.separator())
+
+        let attentionList = employees.filter(\.needsAttention)
+        if !attentionList.isEmpty {
+            menu.addItem(makeMenuItem("Needs Attention (\(attentionList.count))"))
+            for emp in attentionList {
+                // Collapse internal newlines/spaces so multi-line attention notes stay a crisp single line.
+                let singleLine = (emp.attentionNote ?? "")
+                    .split(whereSeparator: \.isWhitespace)
+                    .joined(separator: " ")
+                let summary: String
+                if emp.status == "error" && singleLine.isEmpty {
+                    summary = "Error"
+                } else if singleLine.count > 48 {
+                    summary = "\(singleLine.prefix(47))…"
+                } else {
+                    summary = singleLine
+                }
+                let title = summary.isEmpty ? emp.name : "\(emp.name) — \(summary)"
+                menu.addItem(makeMenuItem(title, action: #selector(showWindow)))
+            }
+        } else if !employees.isEmpty {
+            let workingCount = employees.filter { $0.status == "working" }.count
+            let statusText: String
+            if workingCount > 0 {
+                statusText = "\(workingCount) of \(employees.count) working…"
+            } else {
+                let noun = employees.count == 1 ? "employee" : "employees"
+                statusText = "\(employees.count) \(noun) active"
+            }
+            menu.addItem(makeMenuItem(statusText))
+        } else {
+            menu.addItem(makeMenuItem("Running in background"))
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(makeMenuItem("Quit Perfect Crew", action: #selector(quitApp)))
+    }
+
     /// Creates the native window and embedded `WKWebView`, wiring up the JS->Swift bridge.
     private func setupWindow() {
         // Exposes `window.webkit.messageHandlers.perfectcrew.postMessage(...)` inside JS.
@@ -113,6 +274,7 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         )
         window.title = "Perfect Crew"
         window.minSize = NSSize(width: 820, height: 560)
+        window.delegate = self
         window.center()
 
         webView = WKWebView(frame: rect, configuration: config)
@@ -130,6 +292,38 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
         )
         window.contentView = webView
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Hides the window and removes the app from the Dock & Cmd+Tab switcher, leaving it running in the menu bar.
+    @objc private func hideToMenuBar() {
+        window.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        if NSApp.isActive {
+            NSApp.deactivate()
+        }
+    }
+
+    /// Restores the app to the Dock & Cmd+Tab switcher and brings the main window to the front.
+    @objc private func showWindow() {
+        let wasAccessory = NSApp.activationPolicy() != .regular
+        if wasAccessory {
+            NSApp.setActivationPolicy(.regular)
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        // Re-activate on the next runloop turn in case WindowServer finishes
+        // transitioning `.accessory` -> `.regular` asynchronously.
+        if wasAccessory {
+            DispatchQueue.main.async { [weak self] in
+                self?.window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    /// Truly quits the app (stopping the background Python backend in `applicationWillTerminate`).
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
     }
 
     /// Reloads the current WebView page (wired to Cmd+R in `setupMainMenu`).
@@ -205,6 +399,7 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
                    http.statusCode == 200
                 {
                     webView.load(URLRequest(url: appURL))
+                    startStatusPolling()
                     return
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000) // 250 ms
@@ -218,6 +413,26 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, WKScriptMessag
                 """,
                 baseURL: nil
             )
+        }
+    }
+
+    /// Polls `/api/employees` in the background so the menu bar icon updates even while the window is hidden.
+    private func startStatusPolling() {
+        statusPollTask?.cancel()
+        let employeesURL = URL(string: "http://127.0.0.1:\(port)/api/employees")!
+        statusPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                if let (data, resp) = try? await URLSession.shared.data(from: employeesURL),
+                   let http = resp as? HTTPURLResponse,
+                   http.statusCode == 200,
+                   let decoded = try? JSONDecoder().decode(EmployeesResponse.self, from: data),
+                   self?.employees != decoded.employees
+                {
+                    self?.employees = decoded.employees
+                    self?.updateStatusBarIcon()
+                }
+                try? await Task.sleep(nanoseconds: 4_000_000_000) // 4 seconds
+            }
         }
     }
 

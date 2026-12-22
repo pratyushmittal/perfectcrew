@@ -386,10 +386,16 @@ def when_start_day1(ui_ctx: dict[str, Any]) -> None:
     expect(page.locator(".stage")).to_be_visible()
 
 
-@when(parsers.parse('I reload and open "{name}"'))
-def when_reload_and_open(ui_ctx: dict[str, Any], name: str) -> None:
+@when("I reload the page")
+def when_reload_page(ui_ctx: dict[str, Any]) -> None:
     page: Page = ui_ctx["page"]
     page.reload(wait_until="networkidle")
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('I open "{name}" from the scene stage'))
+def when_open_from_stage(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
     page.locator(".scene-actor", has_text=name).click()
     expect(page.locator(".detail")).to_be_visible()
 
@@ -521,6 +527,16 @@ def then_no_employees(ui_ctx: dict[str, Any]) -> None:
 def then_actor_on_stage(ui_ctx: dict[str, Any], name: str) -> None:
     page: Page = ui_ctx["page"]
     expect(page.locator(".scene-actor", has_text=name)).to_be_visible()
+
+
+@then(parsers.parse('"{name}" shows the attention bubble "{note}" without hovering'))
+def then_attention_bubble_visible(ui_ctx: dict[str, Any], name: str, note: str) -> None:
+    page: Page = ui_ctx["page"]
+    # Park the mouse at the top-left corner so the actor is definitely not hovered.
+    page.mouse.move(0, 0)
+    bubble = page.locator(".scene-actor", has_text=name).locator(".agent-detail")
+    expect(bubble).to_be_visible()
+    expect(bubble).to_contain_text(note)
 
 
 @then(parsers.parse('I see the attention banner "{note}"'))

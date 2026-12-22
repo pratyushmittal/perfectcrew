@@ -44,7 +44,9 @@ Feature: Perfect Crew Web UI
     And I start Day 1
     Then "Maya" appears on the scene stage
     Given "Maya" is flagged with attention note "Please sign into X"
-    When I reload and open "Maya"
+    When I reload the page
+    Then "Maya" shows the attention bubble "Please sign into X" without hovering
+    When I open "Maya" from the scene stage
     Then I see the attention banner "Please sign into X"
     When I dismiss the attention banner
     Then the attention banner is hidden
