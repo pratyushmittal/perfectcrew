@@ -40,6 +40,7 @@ Feature: Perfect Crew Web UI
     When I open the app in the browser
     And I submit a job brief to interview candidates
     And I hire candidate "Maya"
+    And I add and remove a custom MCP "Wrong MCP" on onboarding
     And I add a custom local folder "Docs" at "/tmp/docs" on onboarding
     And I start Day 1
     Then "Maya" appears on the scene stage
@@ -66,6 +67,7 @@ Feature: Perfect Crew Web UI
     Then the chat composer for "Leo" is enabled and not marked working
     When I send the chat message "Quick hello"
     Then the chat feed for "Leo" shows the reply "Leo reply: Quick hello"
+    And the chat feed renders a Markdown link and table for "Leo"
     When the slow chat for "Maya" finishes
     Then I am still viewing "Leo" with reply "Leo reply: Quick hello"
     And there are no browser console or page errors

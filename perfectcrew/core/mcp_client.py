@@ -63,6 +63,11 @@ def _mcp_auth_file(employee_root: Path, server_id: str) -> Path:
     return employee_root / "mcp-auth" / f"{slugify(server_id, fallback='mcp')}.json"
 
 
+def delete_mcp_auth(employee_root: Path, server_id: str) -> None:
+    """Remove persisted OAuth tokens/client info for a removed MCP server, if any."""
+    _mcp_auth_file(employee_root, server_id).unlink(missing_ok=True)
+
+
 class _FileTokenStorage(TokenStorage):
     """Persist MCP OAuth tokens and client registration info per employee & server (`0o600`)."""
 

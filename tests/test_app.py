@@ -798,6 +798,10 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
                 next_checkin_minutes=180,
                 reason="Check replies on today's post",
             ).model_dump_json(),
+            _NextCheckin(
+                next_checkin_minutes=90,
+                reason="Follow up after check-in",
+            ).model_dump_json(),
         ]
     )
     captured_nudge_prompts: list[str] = []
@@ -876,12 +880,25 @@ async def test_self_scheduled_checkin_and_nudge_cycle(
     assert after_chat.next_run_at == scheduled_at
     assert after_chat.next_run_reason == "Check replies on today's post"
 
-    # 6. Nudge passes the reminder reason in plain prose and resets next_run_at to None
+    # 6. Nudge passes the reminder reason in plain prose and immediately schedules the next run
     await run_checkin(after_chat)
     assert "Check replies on today's post" in captured_nudge_prompts[-1]
     after_nudge = hr.get_employee(emp.id)
-    assert after_nudge.next_run_at is None
-    assert after_nudge.next_run_reason == ""
+    assert after_nudge.next_run_at is not None
+    assert (
+        datetime.now(UTC) + timedelta(minutes=85)
+        <= datetime.fromisoformat(after_nudge.next_run_at)
+        <= datetime.now(UTC) + timedelta(minutes=95)
+    )
+    assert after_nudge.next_run_reason == "Follow up after check-in"
+
+    # 7. When automatic check-ins are disabled, manual run_checkin does not auto-reschedule
+    after_nudge.schedule_enabled = False
+    hr.save_employee(after_nudge)
+    await run_checkin(after_nudge)
+    after_manual = hr.get_employee(emp.id)
+    assert after_manual.next_run_at is None
+    assert after_manual.next_run_reason == ""
 
 
 @pytest.mark.asyncio
@@ -1238,3 +1255,122 @@ def test_employee_ssh_public_key_endpoint(isolated_env: Path) -> None:
         second = client.post(f"/api/employees/{emp.id}/ssh-key")
         assert second.status_code == 200
         assert second.json()["public_key"] == pub_key
+
+
+def test_removing_mcp_server_cleans_up_auth_file(isolated_env: Path) -> None:
+    emp = Employee(
+        id="mcp-emp",
+        name="Ziggy",
+        role_title="Growth",
+        avatar_id=1,
+        model_name="openai/gpt-6.3-astra",
+        status="active",
+        permissions=EmployeePermissions(
+            mcp_servers=[
+                GrantedMCPServer(
+                    id="wrong_mcp",
+                    name="Wrong MCP",
+                    url="https://wrong.example/mcp",
+                    oauth=True,
+                    connected=True,
+                ),
+                GrantedMCPServer(
+                    id="keep_mcp",
+                    name="Keep MCP",
+                    url="https://keep.example/mcp",
+                    oauth=True,
+                    connected=True,
+                ),
+            ]
+        ),
+    )
+    hr.save_employee(emp)
+    auth_dir = emp.dir_path / "mcp-auth"
+    auth_dir.mkdir(parents=True, exist_ok=True)
+    wrong_auth = auth_dir / "wrong-mcp.json"
+    keep_auth = auth_dir / "keep-mcp.json"
+    wrong_auth.write_text('{"tokens": {}}', encoding="utf-8")
+    keep_auth.write_text('{"tokens": {}}', encoding="utf-8")
+
+    with TestClient(server.app) as client:
+        resp = client.put(
+            f"/api/employees/{emp.id}/permissions",
+            json={
+                "mcp_servers": [
+                    {
+                        "id": "keep_mcp",
+                        "name": "Keep MCP",
+                        "url": "https://keep.example/mcp",
+                        "oauth": True,
+                        "connected": True,
+                    }
+                ],
+                "directories": [],
+                "browser_logins": [],
+                "summary": "",
+            },
+        )
+        assert resp.status_code == 200
+        remaining = resp.json()["employee"]["permissions"]["mcp_servers"]
+        assert [s["id"] for s in remaining] == ["keep_mcp"]
+
+    assert not wrong_auth.exists()
+    assert keep_auth.exists()
+
+
+def test_has_unfinished_turn_detects_commentary_phase(isolated_env: Path) -> None:
+    emp = Employee(
+        id="phase-emp",
+        name="Astra",
+        role_title="Growth",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    # Intermediate GPT-6.3 commentary message means the turn did NOT finish yet
+    work.save_history(
+        emp,
+        [
+            {"role": "user", "content": "Investigate bug"},
+            {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "phase": "commentary",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Replaying in MySQL…",
+                        "annotations": [],
+                    }
+                ],
+            },
+        ],
+    )
+    assert work.has_unfinished_turn(emp) is True
+
+    # Final answer (with or without explicit phase) marks the turn complete
+    work.save_history(
+        emp,
+        [
+            {"role": "user", "content": "Investigate bug"},
+            {
+                "id": "msg_2",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "phase": "final_answer",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Opened PR #1872.",
+                        "annotations": [],
+                    }
+                ],
+            },
+        ],
+    )
+    assert work.has_unfinished_turn(emp) is False

@@ -30,10 +30,12 @@ private struct EmployeeStatus: Decodable, Sendable, Equatable {
 /// - `NSApplicationDelegate`: receives app lifecycle callbacks (launch, quit, reopen).
 /// - `NSWindowDelegate`: intercepts window close (`×` / Cmd+W) so it hides to the menu bar.
 /// - `NSMenuDelegate`: refreshes the menu bar dropdown right before it opens.
+/// - `WKNavigationDelegate` & `WKUIDelegate`: open external links (`target="_blank"` or off-localhost)
+///   in the user's default macOS browser instead of navigating the embedded WebView away.
 /// - `WKScriptMessageHandler`: receives `window.webkit.messageHandlers.perfectcrew.postMessage(...)`
 ///   calls sent from our Alpine.js frontend.
 @MainActor
-final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKScriptMessageHandler {
+final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     // `!` means "implicitly unwrapped optional": nil at init, guaranteed non-nil once setup runs.
     private var window: NSWindow!
     private var webView: WKWebView!
@@ -278,6 +280,8 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.center()
 
         webView = WKWebView(frame: rect, configuration: config)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
         // Show an immediate splash screen while the Python server boots in the background.
         webView.loadHTMLString(
             """
@@ -434,6 +438,46 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 try? await Task.sleep(nanoseconds: 4_000_000_000) // 4 seconds
             }
         }
+    }
+
+    /// Returns true if `url` points outside our local Perfect Crew web server.
+    private func isExternalWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return false
+        }
+        let host = url.host?.lowercased()
+        let isLocal = (host == "127.0.0.1" || host == "localhost") && url.port == port
+        return !isLocal
+    }
+
+    /// Open `target="_blank"` links (such as Markdown links in Chat/Journal) in the default browser.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url, isExternalWebURL(url) {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    /// Intercept normal clicks on external links so they open in the default browser instead of replacing the app UI.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url,
+           isExternalWebURL(url)
+        {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     /// Receives messages sent from JS via `window.webkit.messageHandlers.perfectcrew.postMessage(payload)`.

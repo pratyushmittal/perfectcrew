@@ -172,7 +172,13 @@ def _install_mock_llms(
             if slow_finished is not None:
                 slow_finished.set()
         else:
-            reply = f"{emp.name} reply: {last_user}"
+            reply = (
+                f"{emp.name} reply: {last_user}\n\n"
+                "Opened [PR #1872](https://github.com/example/repo/pull/1872).\n\n"
+                "| Date | Extra |\n"
+                "|---|---:|\n"
+                "| Dec 22 | 2 |"
+            )
         input.append(
             {
                 "type": "message",
@@ -367,6 +373,21 @@ def when_discard_hire(ui_ctx: dict[str, Any]) -> None:
     expect(dialog).to_be_visible()
     dialog.get_by_role("button", name="Remove agent").click()
     expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('I add and remove a custom MCP "{name}" on onboarding'))
+def when_add_and_remove_mcp(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="+ Add Custom MCP").click()
+    page.get_by_placeholder("Server name (e.g. GitHub)").fill(name)
+    page.get_by_placeholder("https://mcp.example.com/mcp").fill(
+        "https://wrong.example/mcp"
+    )
+    page.get_by_role("button", name="Add MCP").click()
+    mcp_row = page.locator(".perm-row", has_text=name)
+    expect(mcp_row).to_be_visible()
+    page.get_by_role("button", name=f"Remove {name}").click()
+    expect(mcp_row).to_have_count(0)
 
 
 @when(parsers.parse('I add a custom local folder "{label}" at "{path}" on onboarding'))
@@ -583,6 +604,21 @@ def then_chat_feed_reply(ui_ctx: dict[str, Any], name: str, reply: str) -> None:
     page: Page = ui_ctx["page"]
     expect(page.locator(".profile h1")).to_have_text(name)
     expect(page.locator(".msg-assistant", has_text=reply)).to_be_visible()
+
+
+@then(parsers.parse('the chat feed renders a Markdown link and table for "{name}"'))
+def then_chat_markdown_link_and_table(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    link = page.locator(
+        '.chat-feed .msg-assistant a[href="https://github.com/example/repo/pull/1872"]'
+    )
+    expect(link).to_be_visible()
+    expect(link).to_have_text("PR #1872")
+    expect(link).to_have_attribute("target", "_blank")
+    table = page.locator(".chat-feed .msg-assistant .md-table-wrap table")
+    expect(table).to_be_visible()
+    expect(table.locator("th")).to_have_count(2)
+    expect(table.locator("td")).to_have_count(2)
 
 
 @then(parsers.parse('I am still viewing "{name}" with reply "{reply}"'))

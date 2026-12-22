@@ -226,12 +226,16 @@ def save_history(employee: Employee, history: ResponseInputParam) -> None:
 
 
 def has_unfinished_turn(employee: Employee) -> bool:
-    """True if `history.json` is non-empty and its last item is not an assistant message."""
+    """True if `history.json` is non-empty and doesn't end on a final assistant message."""
     history = get_history(employee)
     if not history:
         return False
     last = history[-1]
-    return not (isinstance(last, dict) and last.get("role") == "assistant")
+    return not (
+        isinstance(last, dict)
+        and last.get("role") == "assistant"
+        and last.get("phase") != "commentary"
+    )
 
 
 def _extract_attention_note(text: str) -> str:

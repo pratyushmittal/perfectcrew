@@ -27,7 +27,11 @@ from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
 from perfectcrew.core.llm_calls.auditions import JobBrief, audition_candidates
 from perfectcrew.core.llm_calls.checkin import run_checkin
 from perfectcrew.core.llm_calls.day_1 import hire_candidate, run_day1
-from perfectcrew.core.mcp_client import connect_mcp_server, format_mcp_error
+from perfectcrew.core.mcp_client import (
+    connect_mcp_server,
+    delete_mcp_auth,
+    format_mcp_error,
+)
 
 __all__ = ["app", "main"]
 
@@ -298,9 +302,14 @@ async def save_permissions(
     employee_id: str, permissions: EmployeePermissions
 ) -> dict[str, Any]:
     employee = _require_employee(employee_id)
+    removed_mcp_ids = {s.id for s in employee.permissions.mcp_servers} - {
+        s.id for s in permissions.mcp_servers
+    }
     employee.permissions = permissions
     employee.attention_note = ""
     hr.save_employee(employee)
+    for server_id in removed_mcp_ids:
+        delete_mcp_auth(employee.dir_path, server_id)
     return {"employee": _employee_payload(employee)}
 
 

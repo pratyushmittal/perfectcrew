@@ -40,14 +40,6 @@ async function copyTextToClipboard(text) {
   ta.remove();
 }
 
-function escapeHtml(text) {
-  return String(text || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
 const HIDDEN_USER_PREFIXES = [
   "Return only valid JSON matching this schema:",
   "Please provide the metrics in the requested JSON format only",
@@ -130,58 +122,79 @@ function historyToMessages(history) {
   return messages;
 }
 
-function renderMarkdownHtml(text, employeeId) {
-  const baseFileUrl = employeeId ? `/api/employees/${employeeId}/files/blog/` : "";
-  const lines = String(text || "").split("\n");
-  const htmlParts = [];
-  let inList = false;
+const markdownReady = window.markdown.ready();
 
-  const formatInline = (line) => {
-    let out = escapeHtml(line);
-    if (baseFileUrl) {
-      out = out.replace(
-        /!\[([^\]]*)\]\((?!https?:\/\/|\/)([^)\s]+)\)/g,
-        `<img src="${baseFileUrl}$2" alt="$1" />`
-      );
-    }
-    out = out.replace(
-      /!\[([^\]]*)\]\((\/api\/employees\/[^)\s]+)\)/g,
-      '<img src="$2" alt="$1" />'
-    );
-    out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
-    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    return out;
-  };
+function parseMarkdown(text) {
+  let src = String(text || "");
+  if (src.includes("|")) {
+    // md4c requires a blank line before a pipe table that directly follows a paragraph.
+    src = src.replace(/(^[^|\n]+)\n([ \t]*\|)/gm, "$1\n\n$2");
+  }
+  const { ParseFlags } = window.markdown;
+  return window.markdown
+    .parse(src, {
+      disableHeadlineAnchors: true,
+      allowJSURIs: false,
+      parseFlags:
+        ParseFlags.COLLAPSE_WHITESPACE |
+        ParseFlags.PERMISSIVE_URL_AUTO_LINKS |
+        ParseFlags.NO_HTML |
+        ParseFlags.TABLES |
+        ParseFlags.STRIKETHROUGH |
+        ParseFlags.TASK_LISTS,
+    })
+    .replace(/&lt;br\s*\/?&gt;/gi, "<br>");
+}
 
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    const bulletMatch = line.match(/^\s*[-*]\s+(.+)$/);
-    if (bulletMatch) {
-      if (!inList) {
-        htmlParts.push('<ul class="blog-list">');
-        inList = true;
-      }
-      htmlParts.push(`<li>${formatInline(bulletMatch[1])}</li>`);
-      continue;
-    }
-    if (inList) {
-      htmlParts.push("</ul>");
-      inList = false;
-    }
-    if (!line.trim()) continue;
-    if (line.startsWith("### ")) {
-      htmlParts.push(`<h4>${formatInline(line.slice(4))}</h4>`);
-    } else if (line.startsWith("## ")) {
-      htmlParts.push(`<h3>${formatInline(line.slice(3))}</h3>`);
-    } else if (line.startsWith("# ")) {
-      htmlParts.push(`<h2>${formatInline(line.slice(2))}</h2>`);
-    } else {
-      htmlParts.push(`<p>${formatInline(line)}</p>`);
+function enhanceRenderedMarkdown(el, employeeId) {
+  for (const link of el.querySelectorAll("a[href]")) {
+    const href = link.getAttribute("href") || "";
+    if (/^https?:\/\//i.test(href)) {
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
     }
   }
-  if (inList) htmlParts.push("</ul>");
-  return htmlParts.join("");
+  if (employeeId) {
+    const baseFileUrl = `/api/employees/${employeeId}/files/blog/`;
+    for (const img of el.querySelectorAll("img[src]")) {
+      const src = img.getAttribute("src") || "";
+      if (src && !/^(?:https?:\/\/|\/)/i.test(src)) {
+        img.setAttribute("src", baseFileUrl + src);
+      }
+    }
+  }
+  for (const table of el.querySelectorAll("table")) {
+    if (table.parentElement?.classList.contains("md-table-wrap")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "md-table-wrap";
+    table.replaceWith(wrap);
+    wrap.appendChild(table);
+  }
 }
+
+document.addEventListener("alpine:init", () => {
+  window.Alpine.directive(
+    "markdown",
+    (el, { expression }, { evaluateLater, effect }) => {
+      const getValue = evaluateLater(expression);
+      let renderSeq = 0;
+      let lastKey = null;
+      effect(() => {
+        const employeeId = window.Alpine.$data(el)?.activeEmployee?.id || "";
+        getValue(async (value) => {
+          const key = `${employeeId}\0${value ?? ""}`;
+          if (key === lastKey) return;
+          const seq = ++renderSeq;
+          await markdownReady;
+          if (seq !== renderSeq) return;
+          lastKey = key;
+          el.innerHTML = parseMarkdown(value);
+          enhanceRenderedMarkdown(el, employeeId);
+        });
+      });
+    }
+  );
+});
 
 const SCENES = [
   {
@@ -626,6 +639,13 @@ function perfectCrewApp() {
       this.savePermissions(true);
     },
 
+    async removePermission(group, id) {
+      if (!this.activeEmployee?.permissions?.[group]) return;
+      this.activeEmployee.permissions[group] =
+        this.activeEmployee.permissions[group].filter((item) => item.id !== id);
+      await this.savePermissions(true);
+    },
+
     async openBrowser(login = null) {
       if (!this.activeEmployee) return;
       this.notice = "";
@@ -820,10 +840,6 @@ function perfectCrewApp() {
         this.$refs.settings?.close();
         this.notice = "Settings saved.";
       });
-    },
-
-    renderMd(text) {
-      return renderMarkdownHtml(text, this.activeEmployee?.id);
     },
 
     formatTime(iso) {

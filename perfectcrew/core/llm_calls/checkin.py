@@ -8,6 +8,7 @@ from openai.types.responses import Response
 
 from perfectcrew.core import hr, work
 from perfectcrew.core.hr import Employee
+from perfectcrew.core.llm_calls.ask_next_checkin import ask_next_checkin
 from perfectcrew.core.utils import local_now_iso
 
 _CHECKIN_PROMPTS = [
@@ -28,9 +29,15 @@ def _build_checkin_prompt(employee: Employee, reason: str) -> str:
 
 
 async def run_checkin(employee: Employee) -> tuple[Response, float]:
-    """Nudge the employee for a check-in, clearing `next_run_at` so they reschedule afterward."""
+    """Nudge the employee for a check-in, then immediately ask when to nudge next while the cache is warm."""
     reason = employee.next_run_reason.strip()
     hr.save_next_run(employee, None, "")
     history = work.get_history(employee)
     history.append({"role": "user", "content": _build_checkin_prompt(employee, reason)})
-    return await work.get_response(employee, history)
+    response, spend = await work.get_response(employee, history)
+
+    latest = hr.get_employee(employee.id)
+    if latest.schedule_enabled and not latest.next_run_at:
+        _, sched_spend = await ask_next_checkin(latest)
+        spend += sched_spend
+    return response, spend

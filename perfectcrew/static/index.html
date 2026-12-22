@@ -7,6 +7,7 @@
   <link rel="icon" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/fonts/mona-sans.css" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <script defer src="/static/markdown.umd.js"></script>
   <script defer src="/static/avatars.js"></script>
   <script defer src="/static/app.js"></script>
   <script defer src="/static/alpine.min.js"></script>
@@ -300,10 +301,21 @@
                   </div>
                   <p class="perm-why" x-text="srv.why_needed"></p>
                 </div>
-                <button class="btn" :class="srv.connected ? '' : 'btn-primary'" :disabled="isBusy('mcp:' + srv.id)" @click="connectMcp(srv)">
-                  <span x-show="isBusy('mcp:' + srv.id)" class="spinner"></span>
-                  <span x-text="isBusy('mcp:' + srv.id) ? 'Connecting…' : (srv.connected ? 'Reconnect' : 'Connect')"></span>
-                </button>
+                <div class="perm-row-actions">
+                  <button class="btn" :class="srv.connected ? '' : 'btn-primary'" :disabled="isBusy('mcp:' + srv.id)" @click="connectMcp(srv)">
+                    <span x-show="isBusy('mcp:' + srv.id)" class="spinner"></span>
+                    <span x-text="isBusy('mcp:' + srv.id) ? 'Connecting…' : (srv.connected ? 'Reconnect' : 'Connect')"></span>
+                  </button>
+                  <button
+                    class="perm-remove"
+                    :disabled="isBusy('mcp:' + srv.id)"
+                    @click="removePermission('mcp_servers', srv.id)"
+                    :aria-label="'Remove ' + srv.name"
+                    title="Remove MCP connection"
+                  >
+                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
+                  </button>
+                </div>
               </div>
               <div class="perm-controls">
                 <input type="text" x-model="srv.url" placeholder="Remote MCP URL (https://...)" />
@@ -353,10 +365,21 @@
                   </div>
                   <p class="perm-why" x-text="login.why_needed"></p>
                 </div>
-                <button class="btn" :class="login.granted ? '' : 'btn-primary'" :disabled="isBusy('browser:' + login.id)" @click="openBrowser(login)">
-                  <span x-show="isBusy('browser:' + login.id)" class="spinner"></span>
-                  <span x-text="isBusy('browser:' + login.id) ? 'Opening…' : (login.granted ? 'Reopen Browser' : 'Open & Log In')"></span>
-                </button>
+                <div class="perm-row-actions">
+                  <button class="btn" :class="login.granted ? '' : 'btn-primary'" :disabled="isBusy('browser:' + login.id)" @click="openBrowser(login)">
+                    <span x-show="isBusy('browser:' + login.id)" class="spinner"></span>
+                    <span x-text="isBusy('browser:' + login.id) ? 'Opening…' : (login.granted ? 'Reopen Browser' : 'Open & Log In')"></span>
+                  </button>
+                  <button
+                    class="perm-remove"
+                    :disabled="isBusy('browser:' + login.id)"
+                    @click="removePermission('browser_logins', login.id)"
+                    :aria-label="'Remove ' + login.name"
+                    title="Remove website"
+                  >
+                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
+                  </button>
+                </div>
               </div>
               <div class="perm-controls">
                 <input type="text" x-model="login.url" placeholder="https://..." />
@@ -407,7 +430,17 @@
                   </div>
                   <p class="perm-why" x-text="dir.why_needed"></p>
                 </div>
-                <label><input type="checkbox" x-model="dir.granted" /> Grant</label>
+                <div class="perm-row-actions">
+                  <label><input type="checkbox" x-model="dir.granted" /> Grant</label>
+                  <button
+                    class="perm-remove"
+                    @click="removePermission('directories', dir.id)"
+                    :aria-label="'Remove ' + dir.label"
+                    title="Remove folder"
+                  >
+                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
+                  </button>
+                </div>
               </div>
               <div class="perm-controls">
                 <input type="text" x-model="dir.path" @input="if (dir.path.trim()) dir.granted = true" placeholder="/path/to/folder" />
@@ -554,7 +587,7 @@
                 <template x-for="entry in activeBlogEntries" :key="entry.filename">
                   <article class="blog-entry">
                     <p class="meta" x-text="entry.filename + ' · ' + formatTime(entry.updated_at)"></p>
-                    <div class="blog-body" x-html="renderMd(entry.content)"></div>
+                    <div class="blog-body" x-markdown="entry.content"></div>
                   </article>
                 </template>
               </div>
@@ -575,7 +608,7 @@
                         <div class="msg msg-user" x-text="m.content"></div>
                       </template>
                       <template x-if="m.role === 'assistant'">
-                        <div class="msg msg-assistant" x-html="renderMd(m.content)"></div>
+                        <div class="msg msg-assistant" x-markdown="m.content"></div>
                       </template>
                       <template x-if="m.role === 'tool'">
                         <details class="msg-tool">
