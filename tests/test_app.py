@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -12,6 +13,7 @@ from typing import Any, cast
 import pytest
 from callable_ai.responses import _get_response_tools_definition
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from perfectcrew import server
 from perfectcrew.core import ai_models, chat_images, hr, tools, work
@@ -1393,11 +1395,15 @@ def test_chat_image_validation_and_replay(isolated_env: Path) -> None:
     hr.save_employee(emp)
     original = Path("perfectcrew/static/scenes/cove.webp").read_bytes()
     url = "data:image/webp;base64," + base64.b64encode(original).decode("ascii")
+    jpeg = BytesIO()
+    Image.new("RGB", (20, 20)).save(jpeg, "JPEG")
+    truncated = base64.b64encode(jpeg.getvalue()[:-4]).decode("ascii")
     with TestClient(server.app) as client:
         for images in (
             [],
             ["https://example.com/remote.png"],
             ["data:image/png;base64,@@@"],
+            [f"data:image/jpeg;base64,{truncated}"],
             [url, "data:image/png;base64,SGVsbG8="],
             [url.replace("image/webp", "image/png")],
             [url] * 5,
@@ -1410,7 +1416,7 @@ def test_chat_image_validation_and_replay(isolated_env: Path) -> None:
         assert work.get_history(emp) == []
         assert not (emp.workspace_path / "chat-images").exists()
 
-    path = chat_images.save_images(emp, [url])[0]
+    path = chat_images.save_images(emp, chat_images.decode_images([url]))[0]
     history: list[dict[str, Any]] = [
         {"role": "user", "content": [{"type": "input_image", "image_url": path}]}
     ]
@@ -1448,3 +1454,21 @@ def test_employee_poll_only_reads_changed_history(isolated_env: Path) -> None:
         changed = client.get(url, params=params).json()
         assert changed["history_revision"] != first["history_revision"]
         assert changed["history"][0]["content"] == "Edited"
+
+
+def test_chat_batch_rolls_back_partial_writes(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emp = Employee(id="rollback", name="Ava", model_name="test")
+    # A filename collision must neither overwrite an existing image nor leave
+    # the first file of a rejected batch in the workspace.
+    folder = emp.workspace_path / "chat-images"
+    folder.mkdir()
+    existing = folder / "existing.png"
+    existing.write_bytes(b"original")
+    ids = iter(["first", "existing"])
+    monkeypatch.setattr(chat_images, "uuid4", lambda: SimpleNamespace(hex=next(ids)))
+    with pytest.raises(FileExistsError):
+        chat_images.save_images(emp, [("png", b"one"), ("png", b"two")])
+    assert list(folder.iterdir()) == [existing]
+    assert existing.read_bytes() == b"original"

@@ -472,9 +472,17 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
     content: str | ResponseInputMessageContentListParam = payload.message
     if payload.images:
         try:
-            paths = chat_images.save_images(employee, payload.images)
+            images = await asyncio.to_thread(chat_images.decode_images, payload.images)
+            # A scheduled turn or deletion can race with image decoding.
+            employee = _require_employee(employee_id)
+            _ensure_idle(employee)
+            paths = chat_images.save_images(employee, images)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail="Could not save the attached images."
+            ) from exc
         content = []
         if payload.message.strip():
             content.append({"type": "input_text", "text": payload.message})
