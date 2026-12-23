@@ -170,3 +170,10 @@ Feature: Perfect Crew Web UI
     And I drop two images and remove one
     And the server rejects my captioned image
     Then my caption and image are ready to retry
+
+  Scenario: A delayed page load cannot replace the selected employee
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    When I open the app in the browser
+    And I open Leo while Maya is still loading
+    Then I am on the detail page for "Leo"
+    And there are no browser console or page errors

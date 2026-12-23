@@ -99,6 +99,14 @@ def _is_working(employee_id: str) -> bool:
     return work.is_working(employee_id) or employee_id in _active_bg_turns
 
 
+def _ensure_idle(employee: Employee) -> None:
+    if _is_working(employee.id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{employee.name} is already working on a task.",
+        )
+
+
 def _employee_payload(employee: Employee) -> dict[str, Any]:
     data = asdict(employee)
     if _is_working(employee.id):
@@ -125,11 +133,7 @@ def _start_background_turn(
     employee: Employee,
     runner: Callable[[], Awaitable[Any]],
 ) -> dict[str, Any]:
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
+    _ensure_idle(employee)
     _active_bg_turns.add(employee.id)
 
     async def _bg() -> None:
@@ -273,13 +277,24 @@ async def api_hire_select(payload: _HireSelectRequest) -> dict[str, Any]:
     return {"employee": _employee_payload(emp)}
 
 
+def _history_payload(
+    employee: Employee, known_revision: str | None = None
+) -> dict[str, Any]:
+    revision = work.history_revision(employee)
+    if revision == known_revision:
+        return {"history_revision": revision}
+    return {"history_revision": revision, "history": work.get_history(employee)}
+
+
 @app.get("/api/employees/{employee_id}")
-async def get_employee_detail(employee_id: str) -> dict[str, Any]:
+async def get_employee_detail(
+    employee_id: str, history_revision: str | None = None
+) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     return {
         "employee": _employee_payload(employee),
         "blog_entries": hr.get_blog_entries(employee),
-        "history": work.get_history(employee),
+        **_history_payload(employee, history_revision),
         "workspace_path": str(employee.workspace_path),
     }
 
@@ -306,6 +321,8 @@ async def api_employee_ssh_key(employee_id: str) -> dict[str, str]:
 
 @app.delete("/api/employees/{employee_id}")
 async def delete_employee(employee_id: str) -> dict[str, bool]:
+    # A live turn would recreate the deleted workspace on its next checkpoint.
+    _ensure_idle(_require_employee(employee_id))
     if not hr.delete_employee(employee_id):
         raise HTTPException(status_code=404, detail="Employee not found")
     return {"deleted": True}
@@ -440,11 +457,7 @@ async def api_start_day1(employee_id: str, sync: bool = False) -> dict[str, Any]
 @app.post("/api/employees/{employee_id}/chat")
 async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
     employee = _require_employee(employee_id)
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
+    _ensure_idle(employee)
     if not payload.message.strip() and not payload.images:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
     content: str | ResponseInputMessageContentListParam = payload.message
@@ -469,7 +482,7 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {
         **_turn_payload(employee, response, cost),
-        "history": work.get_history(employee),
+        **_history_payload(employee),
     }
 
 

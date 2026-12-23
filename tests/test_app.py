@@ -1423,3 +1423,23 @@ def test_chat_image_validation_and_replay(isolated_env: Path) -> None:
     assert (
         "unavailable" in work._optimize_llm_input(history, emp)[0]["content"][0]["text"]
     )
+
+
+def test_employee_poll_only_reads_changed_history(isolated_env: Path) -> None:
+    emp = Employee(id="poll", name="Ava", model_name="test", status="active")
+    hr.save_employee(emp)
+    work.save_history(emp, [{"role": "assistant", "content": "Before"}])
+    url = f"/api/employees/{emp.id}"
+    with TestClient(server.app) as client:
+        first = client.get(url).json()
+        assert first["history"][0]["content"] == "Before"
+        params = {"history_revision": first["history_revision"]}
+        emp.attention_note = "Ready"
+        hr.save_employee(emp)
+        unchanged = client.get(url, params=params).json()
+        assert "history" not in unchanged
+        assert unchanged["employee"]["attention_note"] == "Ready"
+        work.save_history(emp, [{"role": "assistant", "content": "Edited"}])
+        changed = client.get(url, params=params).json()
+        assert changed["history_revision"] != first["history_revision"]
+        assert changed["history"][0]["content"] == "Edited"

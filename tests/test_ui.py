@@ -945,6 +945,11 @@ def when_run_checkin(ui_ctx: dict[str, Any]) -> None:
     assert ui_ctx["slow_started"].wait(timeout=5)
     expect(button).to_be_disabled()
     expect(page.locator(".chat-composer textarea")).to_be_disabled()
+    expect(page.locator(".profile .danger")).to_be_disabled()
+    assert (
+        page.request.delete(f"{ui_ctx['base_url']}/api/employees/emp-maya").status
+        == 409
+    )
 
 
 @then("the reminder runs once and the button becomes available again")
@@ -1096,3 +1101,16 @@ def then_retry_image(ui_ctx: dict[str, Any]) -> None:
     expect(page.get_by_role("button", name="Send message")).to_be_enabled()
     expect(page.locator(".user-message")).to_have_count(0)
     assert not work.get_history(hr.get_employee("emp-maya"))
+
+
+@when("I open Leo while Maya is still loading")
+def when_open_during_load(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    pending: list[Route] = []
+    page.route("**/api/employees/emp-maya", lambda route: pending.append(route))
+    with page.expect_request("**/api/employees/emp-maya"):
+        page.locator(".scene-actor", has_text="Maya").click()
+    when_open_from_stage(ui_ctx, "Leo")
+    with page.expect_response("**/api/employees/emp-maya"):
+        pending[0].continue_()
+    page.wait_for_load_state("networkidle")

@@ -730,7 +730,8 @@
               </button>
             </div>
 
-            <button class="back danger" @click="$refs.remove.showModal()">
+            <button class="back danger" @click="$refs.remove.showModal()" :disabled="isActiveBusy() || readingImages"
+                    :title="isActiveBusy() ? 'Wait for the current task to finish' : ''">
               <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
               <span>Remove agent</span>
             </button>
@@ -802,7 +803,7 @@
     <p>This permanently deletes their workspace, journal, and conversations.</p>
     <div class="actions">
       <button class="btn" @click="$refs.remove.close()">Cancel</button>
-      <button class="btn danger" @click="$refs.remove.close(); removeActiveEmployee()">Remove agent</button>
+      <button class="btn danger" :disabled="isActiveBusy() || readingImages" @click="$refs.remove.close(); removeActiveEmployee()">Remove agent</button>
     </div>
   </dialog>
 </body>

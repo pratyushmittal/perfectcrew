@@ -24,6 +24,7 @@ __all__ = [
     "get_history",
     "get_response",
     "has_unfinished_turn",
+    "history_revision",
     "is_working",
     "save_history",
 ]
@@ -175,6 +176,15 @@ def _stamp_response_metadata(
         item["usage"] = usage.model_dump(mode="json", exclude_none=True)
     elif isinstance(usage, dict):
         item["usage"] = usage
+
+
+def history_revision(employee: Employee) -> str:
+    """Identify a snapshot cheaply. History writes atomically replace the file."""
+    try:
+        stat = _history_path(employee).stat()
+    except FileNotFoundError:
+        return "empty"
+    return f"{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_size}"
 
 
 def get_history(employee: Employee) -> ResponseInputParam:
