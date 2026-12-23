@@ -10,7 +10,7 @@ import subprocess
 import webbrowser
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +18,9 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from openai.types.responses import Response
+from openai.types.responses import Response, ResponseInputMessageContentListParam
 
-from perfectcrew.core import ai_models, avatars, hr, scheduler, work
+from perfectcrew.core import ai_models, avatars, chat_images, hr, scheduler, work
 from perfectcrew.core.browser import open_employee_browser
 from perfectcrew.core.config import load_config, redacted_config, save_config
 from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
@@ -50,7 +50,8 @@ class _HireSelectRequest:
 
 @dataclass
 class _ChatRequest:
-    message: str
+    message: str = ""
+    images: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -134,8 +135,17 @@ def _start_background_turn(
     async def _bg() -> None:
         try:
             await runner()
-        except Exception:
+        except Exception as exc:
             logger.warning("Background turn failed for %s", employee.id, exc_info=True)
+            # Failures before the model call never reach work.get_response's error handler.
+            try:
+                latest = hr.get_employee(employee.id)
+                error = f"{type(exc).__name__}: {exc}"
+                if latest.last_error != error:
+                    latest.last_error = error
+                    hr.save_employee(latest)
+            except (ValueError, OSError):
+                logger.warning("Could not save background error for %s", employee.id)
         finally:
             _active_bg_turns.discard(employee.id)
 
@@ -203,6 +213,10 @@ def _config_payload() -> dict[str, Any]:
     return {
         **redacted_config(),
         "models": [m.name for m in ai_models.AUDITION_MODELS],
+        "chat_images": {
+            "count": chat_images.MAX_IMAGES,
+            "bytes": chat_images.MAX_BYTES,
+        },
     }
 
 
@@ -431,13 +445,24 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
             status_code=409,
             detail=f"{employee.name} is already working on a task.",
         )
-    if not payload.message.strip():
+    if not payload.message.strip() and not payload.images:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    content: str | ResponseInputMessageContentListParam = payload.message
+    if payload.images:
+        try:
+            paths = chat_images.save_images(employee, payload.images)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        content = []
+        if payload.message.strip():
+            content.append({"type": "input_text", "text": payload.message})
+        for path in paths:
+            content.append({"type": "input_image", "image_url": path, "detail": "auto"})
     if employee.attention_note:
         employee.attention_note = ""
         hr.save_employee(employee)
     history = work.get_history(employee)
-    history.append({"role": "user", "content": payload.message})
+    history.append({"role": "user", "content": content})
     try:
         response, cost = await work.get_response(employee, history)
     except Exception as exc:
@@ -503,7 +528,12 @@ async def index() -> HTMLResponse:
     index_file = _STATIC_DIR / "index.html"
     if not index_file.exists():
         return HTMLResponse("<h1>Perfect Crew UI missing</h1>", status_code=500)
-    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+    # Keep the embedded WebView's cached handlers and styles in sync with the HTML.
+    html = index_file.read_text(encoding="utf-8")
+    for asset in ("app.js", "styles.css"):
+        version = (_STATIC_DIR / asset).stat().st_mtime_ns
+        html = html.replace(f"{asset}?v=local", f"{asset}?v={version}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 def main() -> None:

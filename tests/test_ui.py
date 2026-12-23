@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import threading
 import time
@@ -15,7 +16,8 @@ from urllib.request import urlopen
 
 import pytest
 import uvicorn
-from playwright.sync_api import Browser, Page, expect, sync_playwright
+from openai.types.responses.response_input_param import FunctionCallOutput
+from playwright.sync_api import Browser, Page, Route, expect, sync_playwright
 from pytest_bdd import given, parsers, scenarios, then, when
 
 from perfectcrew import server
@@ -163,7 +165,20 @@ def _install_mock_llms(
         instructions: str | None = None,
     ):
         emp = hr.get_employee(prompt_cache_key)
-        last_user = str(input[-1].get("content", ""))
+        content = input[-1].get("content", "")
+        if isinstance(content, list):
+            # Confirm the model gets inline image bytes without echoing them into Markdown.
+            parts = []
+            for part in content:
+                if part["type"] == "input_image":
+                    header, encoded = part["image_url"].split(",", 1)
+                    assert header.startswith("data:image/") and encoded
+                    parts.append(header.split(";")[0].removeprefix("data:"))
+                else:
+                    parts.append(part["text"])
+            last_user = " ".join(parts)
+        else:
+            last_user = str(content)
         if slow_gate is not None and emp.name == slow_employee_name:
             if slow_started is not None:
                 slow_started.set()
@@ -631,3 +646,453 @@ def then_still_viewing(ui_ctx: dict[str, Any], name: str, reply: str) -> None:
 @then("there are no browser console or page errors")
 def then_no_errors(ui_ctx: dict[str, Any]) -> None:
     assert ui_ctx["errors"] == [], f"Browser errors: {ui_ctx['errors']}"
+
+
+@given(parsers.parse('"{name}" has a long reply with tool calls and a schedule update'))
+def given_long_chat(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.set_viewport_size({"width": 1120, "height": 780})
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    emp.last_run_at = "2026-12-23T10:30:00"
+    emp.next_run_at = "2026-12-23T11:30:00"
+    hr.save_employee(emp)
+    work.save_history(
+        emp,
+        [
+            {"role": "user", "content": "How did the launch go?"},
+            {"role": "assistant", "phase": "commentary", "content": "Checking."},
+            {
+                "type": "function_call",
+                "name": "run_shell_call",
+                "call_id": "one",
+                "arguments": '{"intent":"Read the report"}',
+            },
+            FunctionCallOutput(type="function_call_output", call_id="one", output="OK"),
+            {
+                "role": "assistant",
+                "content": "## Launch report\n\n" + "Results\n\n" * 80,
+            },
+            {"role": "user", "content": "[Automated Schedule Check — Dec 23]"},
+            {"role": "assistant", "content": '{"next_checkin_minutes": 60}'},
+        ],
+    )
+
+
+@then("the reader opens on the reply with the activity collapsed")
+def then_reader_shows_latest(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    reader = page.locator(".chat-feed")
+    expect(reader).to_have_count(1)
+    expect(reader.get_by_role("heading", name="Launch report")).to_be_in_viewport()
+    expect(reader.locator(".user-message")).to_contain_text("How did the launch go?")
+    expect(reader.locator(".chat-entry")).to_have_count(2)
+    expect(reader.locator(".unread-divider")).to_have_count(0)
+    expect(page.locator(".chat-composer")).to_be_in_viewport()
+    assert (
+        reader.evaluate(
+            "el => el.clientHeight * el.clientWidth / (innerHeight * innerWidth)"
+        )
+        > 0.5
+    )
+    tool = reader.get_by_text("run_shell_call — Read the report")
+    expect(tool).to_be_hidden()
+    reader.get_by_text("Activity (4)").click()
+    expect(tool).to_be_visible()
+    reader.get_by_text("Activity (4)").click()
+
+
+@then("I see run times and a check-in button in Chat and Journal")
+def then_run_times(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    for tab in ("Journal", "Chat"):
+        page.locator(".tabs").get_by_role("button", name=tab).click()
+        times = page.locator(".profile .run-times")
+        expect(times).to_be_in_viewport()
+        expect(times.locator("dt")).to_have_text(["Last run", "Next run"])
+        expect(times.locator("dd").first).to_contain_text("10:30")
+        expect(times.locator("dd").last).to_contain_text("11:30")
+        expect(times.get_by_role("button", name="Run check-in now")).to_be_enabled()
+        expect(page.get_by_role("checkbox", name="Automatic check-ins")).to_have_count(
+            0
+        )
+
+
+@when(parsers.parse('I scroll down the reply and "{name}" checks in again'))
+def when_new_checkin(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".chat-feed").evaluate("el => el.scrollTop = 500")
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    history = work.get_history(emp)
+    history.append(
+        {
+            "role": "user",
+            "content": "[Automated Check-In — Dec 24]\nAnything to follow up on?",
+        }
+    )
+    history.append({"role": "assistant", "content": "All quiet."})
+    work.save_history(emp, history)
+
+
+@then("the reader keeps my place")
+def then_reader_position(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".chat-entry")).to_have_count(4, timeout=8000)
+    expect(page.get_by_text("New messages", exact=True)).to_be_visible()
+    expect(page.locator(".chat-feed")).to_have_js_property("scrollTop", 500)
+    expect(page.locator(".chat-composer")).to_be_in_viewport()
+
+
+@then("I can scroll to new messages without losing my draft")
+def then_scroll_to_new_messages(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    reader = page.locator(".chat-feed")
+    composer = page.locator(".chat-composer textarea")
+    composer.press_sequentially("plan [next]")
+    page.get_by_role("button", name="Jump to latest").click()
+    expect(reader.locator(".unread-divider")).to_be_in_viewport()
+    expect(reader.locator(".reply-context strong")).to_have_text("Automated check-in")
+    expect(reader.locator(".prompt-preview")).to_have_text("Anything to follow up on?")
+    expect(reader.get_by_text("All quiet.")).to_be_in_viewport()
+    expect(composer).to_have_value("plan [next]")
+    expect(page.get_by_role("button", name="Jump to latest")).to_be_hidden()
+
+
+@then("I resume at the latest message without an unread divider")
+def then_at_latest(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.get_by_text("All quiet.")).to_be_in_viewport()
+    expect(page.locator(".unread-divider")).to_have_count(0)
+
+
+@given(parsers.parse('"{name}" resumed a scheduled reminder'))
+def given_resumed_reminder(name: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    work.save_history(
+        emp,
+        [
+            {"role": "user", "content": "What changed yesterday?"},
+            {"role": "assistant", "content": "Signups increased."},
+            {
+                "role": "user",
+                "content": "[Scheduled Reminder — Dec 24]\nYou asked to be nudged now for: Check today's signups.\nCompare with the previous week.",
+            },
+            {"role": "user", "content": "[Automated Resume]\nContinue your work."},
+            {"role": "assistant", "content": "Signups are steady this week."},
+        ],
+    )
+
+
+@then("I can expand the original reminder above the resumed reply")
+def then_resumed_reminder(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    context = page.locator(".reply-context")
+    expect(context.locator("strong")).to_have_text("Scheduled reminder · Resumed")
+    expect(context.locator(".prompt-preview")).to_have_text(
+        "Check today's signups. Compare with the previous week."
+    )
+    context.locator("summary").click()
+    expect(context.locator("div")).to_be_visible()
+    expect(context.locator("div")).to_contain_text("[Scheduled Reminder — Dec 24]")
+    expect(context.locator("div")).to_contain_text("Compare with the previous week.")
+    expect(page.get_by_text("Signups are steady this week.")).to_be_in_viewport()
+    expect(page.locator(".user-message")).to_contain_text("What changed yesterday?")
+
+
+@when("I read part of the long reply")
+def when_read_part(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".chat-feed").evaluate("el => el.scrollTop = 500")
+    expect(page.get_by_role("button", name="Jump to latest")).to_be_visible()
+    page.wait_for_function(
+        "JSON.parse(localStorage.getItem('perfectcrew.chat.emp-maya'))?.offset > 0"
+    )
+
+
+@then("I resume partway through the long reply")
+def then_resume_part(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".chat-feed")).to_have_js_property("scrollTop", 500)
+
+
+@when("I jump to the bottom and return to the crew")
+def when_read_to_end(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Jump to latest").click()
+    page.get_by_role("button", name="Crew", exact=True).click()
+
+
+@when(parsers.parse('"{name}" sends two updates while I am away'))
+def when_two_updates(name: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    history = work.get_history(emp)
+    for day in (24, 25):
+        history.append(
+            {
+                "role": "user",
+                "content": f"[Automated Check-In — Dec {day}]\nAny news on day {day}?",
+            }
+        )
+        history.append(
+            {
+                "role": "assistant",
+                "content": f"## Update {day}\n\n" + "Results\n\n" * 30,
+            }
+        )
+    work.save_history(emp, history)
+
+
+@then("I see the unread divider and the first new update")
+def then_first_unread(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".unread-divider")).to_be_in_viewport()
+    expect(page.get_by_text("Any news on day 24?", exact=True)).to_be_in_viewport()
+    expect(page.get_by_role("heading", name="Update 24")).to_be_in_viewport()
+    expect(page.get_by_role("heading", name="Update 25")).not_to_be_in_viewport()
+
+
+@then(
+    "Escape backs out of dialogs, activity and permissions before leaving the employee"
+)
+def then_escape_layers(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    for name in ("Settings", "Choose avatar", "Remove agent"):
+        page.get_by_role("button", name=name, exact=True).click()
+        expect(page.locator("dialog[open]")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        expect(page.locator(".detail")).to_be_visible()
+
+    activity = page.locator(".activity")
+    activity.locator(":scope > summary").click()
+    activity.locator(".msg-tool summary").first.click()
+    page.keyboard.press("Escape")
+    expect(activity.locator(".msg-tool[open]")).to_have_count(0)
+    expect(activity).to_have_js_property("open", True)
+    page.keyboard.press("Escape")
+    expect(activity).to_have_js_property("open", False)
+
+    page.get_by_role("button", name="Permissions", exact=True).click()
+    page.get_by_role("button", name="+ Add Folder").click()
+    field = page.get_by_placeholder("Label (e.g. App Repo)")
+    field.fill("Docs")
+    page.keyboard.press("Escape")
+    expect(field).to_have_count(0)
+    expect(page.locator(".permissions")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".detail")).to_be_visible()
+
+
+@then("Escape leaves my draft with the right employee")
+def then_escape_draft(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    composer = page.locator(".chat-composer textarea")
+    composer.fill("Unsent question for Maya")
+    page.keyboard.press("Escape")
+    expect(composer).not_to_be_focused()
+    expect(composer).to_have_value("Unsent question for Maya")
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage")).to_be_visible()
+    expect(page.locator(".scene-actor", has_text="Maya")).to_be_focused()
+    page.locator(".scene-actor", has_text="Leo").click()
+    expect(composer).to_have_value("")
+    page.get_by_role("button", name="Journal").click()
+    page.keyboard.press("Escape")
+    page.locator(".scene-actor", has_text="Maya").click()
+    expect(composer).to_have_value("Unsent question for Maya")
+
+
+@then("Escape closes the narrow profile before returning to the crew")
+def then_escape_profile(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.get_by_role("button", name="Show profile").click()
+    expect(page.locator(".profile")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".chat-panel")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@then("Escape returns to my brief and then the crew")
+def then_escape_brief(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.keyboard.press("Escape")
+    expect(page.locator(".brief")).to_be_visible()
+    expect(page.locator(".brief textarea").first).not_to_have_value("")
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage .hire")).to_be_focused()
+
+
+@given(parsers.parse('"{name}" has a scheduled reminder'))
+def given_scheduled_reminder(name: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    hr.save_next_run(emp, "2030-01-01T11:30:00", "Review the launch results")
+
+
+@when("I run the check-in now")
+def when_run_checkin(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    requests: list[Route] = []
+    page.route("**/checkin", lambda route: requests.append(route))
+    button = page.locator(".run-now")
+    with page.expect_request("**/checkin"):
+        button.click()
+    expect(button).to_have_text("Starting…")
+    expect(button).to_be_disabled()
+    requests[0].continue_()
+    expect(button).to_have_text("Running…")
+    expect(button.locator(".spinner")).to_be_visible()
+    assert ui_ctx["slow_started"].wait(timeout=5)
+    expect(button).to_be_disabled()
+    expect(page.locator(".chat-composer textarea")).to_be_disabled()
+
+
+@then("the reminder runs once and the button becomes available again")
+def then_checkin_finished(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    ui_ctx["slow_gate"].set()
+    expect(page.get_by_role("button", name="Run check-in now")).to_be_enabled(
+        timeout=9000
+    )
+    expect(page.locator(".prompt-preview")).to_have_text("Review the launch results")
+    expect(page.locator(".msg-assistant")).to_have_count(1)
+    expect(page.locator(".chat-composer textarea")).to_be_enabled()
+    expect(page.locator(".next-run")).not_to_contain_text("Scheduling…")
+    expect(page.locator(".toast")).to_contain_text("Maya finished the check-in.")
+
+
+@given("check-ins fail before reaching the model")
+def given_failed_checkin(ui_ctx: dict[str, Any]) -> None:
+    async def fail(_employee: Employee) -> None:
+        raise RuntimeError("Unable to load reminder")
+
+    ui_ctx["monkeypatch"].setattr(server, "run_checkin", fail)
+
+
+@when("I start a check-in from Journal")
+def when_journal_checkin(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.locator(".tabs").get_by_role("button", name="Journal").click()
+    page.get_by_role("button", name="Run check-in now").click()
+    expect(page.locator(".run-now")).to_have_text("Running…")
+
+
+@then("I see the check-in error and can retry")
+def then_checkin_error(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".toast.failure")).to_contain_text(
+        "Unable to load reminder", timeout=9000
+    )
+    expect(page.locator(".profile .alert")).to_contain_text("Unable to load reminder")
+    expect(page.get_by_role("button", name="Run check-in now")).to_be_enabled()
+
+
+_TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+
+def _transfer_images(page: Page, *, paste: bool = False) -> None:
+    page.locator(".chat-composer textarea").evaluate(
+        """(target, {png, paste}) => {
+          const data = new DataTransfer();
+          const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+          for (const name of paste ? ["paste.png"] : ["first.png", "second.png"]) {
+            data.items.add(new File([bytes], name, {type: "image/png"}));
+          }
+          for (const type of paste ? ["paste"] : ["dragover", "drop"]) {
+            const event = new Event(type, {bubbles: true, cancelable: true});
+            Object.defineProperty(event, paste ? "clipboardData" : "dataTransfer", {value: data});
+            target.dispatchEvent(event);
+            if (!event.defaultPrevented) throw new Error(type + " not handled");
+          }
+        }""",
+        {"png": _TINY_PNG, "paste": paste},
+    )
+
+
+@when("I drop two images and remove one")
+def when_drop_images(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    _transfer_images(page)
+    expect(page.locator(".draft-image")).to_have_count(2)
+    page.get_by_role("button", name="Remove first.png").click()
+    expect(page.locator(".draft-image img")).to_have_attribute("alt", "second.png")
+    expect(page.locator(".user-message")).to_have_count(0)
+
+
+@then("the image draft stays with Maya")
+def then_image_draft(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Crew", exact=True).click()
+    when_open_from_stage(ui_ctx, "Leo")
+    expect(page.locator(".draft-image")).to_have_count(0)
+    expect(page.get_by_role("button", name="Send message")).to_be_disabled()
+    page.get_by_role("button", name="Crew", exact=True).click()
+    when_open_from_stage(ui_ctx, "Maya")
+    expect(page.locator(".draft-image")).to_have_count(1)
+
+
+@then("the employee receives the caption and image")
+def then_captioned_image(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".draft-image")).to_have_count(0)
+    expect(page.locator(".user-message")).to_contain_text("What do you see?")
+    expect(page.locator(".msg-assistant")).to_contain_text("What do you see? image/png")
+
+
+@when("I paste an image and choose another to send without text")
+def when_paste_and_pick(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    _transfer_images(page, paste=True)
+    expect(page.locator(".draft-image")).to_have_count(1)
+    with page.expect_file_chooser() as picker:
+        page.get_by_role("button", name="Attach images").click()
+    picker.value.set_files(Path("perfectcrew/static/scenes/cove.webp"))
+    expect(page.locator(".draft-image")).to_have_count(2)
+    expect(page.locator(".chat-composer textarea")).to_have_value("")
+    page.get_by_role("button", name="Send message").click()
+    expect(page.locator(".msg-assistant")).to_have_count(2)
+    expect(page.locator(".msg-assistant").last).to_contain_text("image/png image/webp")
+
+
+@then("I can open the saved images in chat")
+def then_saved_images(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".message-images img")).to_have_count(3)
+    expect(page.locator(".user-message")).to_have_count(2)
+    page.locator(".message-images button").last.click()
+    viewer = page.locator(".chat-image-viewer")
+    expect(viewer).to_be_visible()
+    expect(viewer.locator("img")).to_have_attribute(
+        "src", re.compile(r"/files/chat-images/.+\.webp$")
+    )
+    page.wait_for_function(
+        "document.querySelector('.chat-image-viewer img').naturalWidth > 0"
+    )
+    page.keyboard.press("Escape")
+    expect(viewer).to_be_hidden()
+    expect(page.locator(".chat-panel")).to_be_visible()
+
+
+@when("the server rejects my captioned image")
+def when_reject_image(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.route(
+        "**/chat",
+        lambda route: route.fulfill(
+            status=400, json={"detail": "Choose a still image."}
+        ),
+    )
+    when_send_chat(ui_ctx, "Look at this screenshot")
+
+
+@then("my caption and image are ready to retry")
+def then_retry_image(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".toast.failure")).to_contain_text("Choose a still image.")
+    expect(page.locator(".draft-image img")).to_have_attribute("alt", "second.png")
+    expect(page.locator(".chat-composer textarea")).to_have_value(
+        "Look at this screenshot"
+    )
+    expect(page.get_by_role("button", name="Send message")).to_be_enabled()
+    expect(page.locator(".user-message")).to_have_count(0)
+    assert not work.get_history(hr.get_employee("emp-maya"))

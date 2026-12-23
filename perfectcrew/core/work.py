@@ -16,7 +16,7 @@ from callable_ai import get_structured_response as _callable_get_structured_resp
 from openai.types.responses import ParsedResponse, Response, ResponseInputParam
 from pydantic import BaseModel
 
-from perfectcrew.core import ai_models, hr, tools
+from perfectcrew.core import ai_models, chat_images, hr, tools
 from perfectcrew.core.hr import Employee
 from perfectcrew.core.utils import atomic_write_text, utc_now_iso
 
@@ -135,12 +135,21 @@ def _is_stale_item(item: dict[str, Any], cutoff: datetime) -> bool:
     return ts.astimezone(UTC) < cutoff
 
 
-def _optimize_llm_input(items: list[dict[str, Any]]) -> list[Any]:
+def _optimize_llm_input(items: list[dict[str, Any]], employee: Employee) -> list[Any]:
     """Strip persisted metadata, and trim stale (>1h) images and oversized tool outputs."""
     cutoff = datetime.now(UTC) - _MAX_REPLAY_ITEM_AGE
     prepared: list[Any] = []
     for item in items:
         cleaned = _strip_for_llm(item)
+        if cleaned.get("role") == "user" and _has_input_image(cleaned.get("content")):
+            stale = _is_stale_item(item, cutoff)
+            cleaned["content"] = [
+                chat_images.model_image(employee, part["image_url"], stale=stale)
+                if part.get("type") == "input_image"
+                and part.get("image_url", "").startswith("chat-images/")
+                else part
+                for part in cleaned["content"]
+            ]
         if (
             isinstance(cleaned, dict)
             and cleaned.get("type") == "function_call_output"
@@ -316,7 +325,7 @@ async def get_response[T: BaseModel](
             instructions = employee.instructions or None
             live_input = cast(
                 ResponseInputParam,
-                _optimize_llm_input(base_history),
+                _optimize_llm_input(base_history, employee),
             )
 
             async with get_client(ai_model) as client:
