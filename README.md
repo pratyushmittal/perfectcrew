@@ -10,6 +10,22 @@ A Mac-native virtual office for hiring and running dedicated local AI employees.
 4. **Role-Level Permissions (MCP + Browser Logins + Directories)** — Connect remote HTTP/OAuth MCP servers in 1 click, sign into requested websites inside the employee's isolated Chrome profile, and grant local directories via the native macOS folder picker (enforced by macOS `sandbox-exec`).
 5. **Day 1, Journal & Self-Triggering** — Once permissions are granted, the employee starts Day 1 automatically, writes dated markdown entries to `workspace/blog/` (with images/assets in `workspace/blog/assets/`), and self-triggers periodically on its schedule. Click any employee to read their latest journal entries, chat with them, or jump straight to their workspace folder.
 
+## Reading employee messages
+
+Scroll through the conversation in **Chat**. The first visit opens at the latest exchange. On later visits, the chat resumes partway through a long reply or at **Unread messages**. If you're caught up, it opens at the bottom. Each browser or Mac app keeps its own reading position per employee in local storage.
+
+Your questions appear inline. Expand a check-in or reminder to read the full prompt and its timestamp. New replies leave your place intact while you're reading older messages. Use the down arrow to jump to the latest message.
+
+Drop images anywhere in **Chat**, paste a screenshot into the message box, or use **Attach images**. Review the thumbnails, remove any you don't want, and send with or without a caption. Each message can include up to four still images (PNG, JPEG, WebP or GIF) totaling 10 MB. Click a sent image to enlarge it and press **Esc** to close it.
+
+Images stay in the draft until you send them. Sending shares them with the employee's model and saves copies in that employee's `workspace/chat-images/` folder. After an hour the model gets a file reference and can reopen the image when needed.
+
+Expand **Activity** to inspect tool calls, progress updates and scheduling details. The profile shows the last and next run times in both **Chat** and **Journal**. Click the panel icon beside Settings to toggle the profile.
+
+Click **Run** beside **Next run** to start the check-in immediately. The button shows **Starting…** until the server accepts the request, then **Running…** until the check-in finishes. The employee uses any scheduled reminder and chooses a new check-in time if automatic scheduling is enabled. A notice confirms completion or explains what went wrong.
+
+Press **Esc** to close a dialog, collapse the focused details, or leave a text field. From Chat or Journal, **Esc** returns to Crew. Each employee's unsent chat draft stays in memory until you send it or reload the app.
+
 ## Quick Start
 
 ### Option 1: Native macOS App (Swift + WKWebView + Python backend)

@@ -6,20 +6,23 @@
   <title>Perfect Crew</title>
   <link rel="icon" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/fonts/mona-sans.css" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=local" />
   <script defer src="/static/markdown.umd.js"></script>
   <script defer src="/static/avatars.js"></script>
-  <script defer src="/static/app.js"></script>
+  <script defer src="/static/chat.js?v=local"></script>
+  <script defer src="/static/app.js?v=local"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
-<body x-data="perfectCrewApp()" :class="{ inside: view !== 'office' }">
+<body x-data="perfectCrewApp()" :class="{ inside: view !== 'office' }" @keydown.escape.window="handleEscape($event)"
+      @dragover.window="if ($event.dataTransfer.types.includes('Files')) $event.preventDefault()"
+      @drop.window="if ($event.dataTransfer.files.length) $event.preventDefault()">
   <!-- Blurred current scene backdrop for Roster and all inner views -->
   <div class="scenery" aria-hidden="true" x-show="view !== 'office' || officeLayout === 'roster'">
     <img :src="'/static/scenes/' + currentScene().id + '.webp'" alt="" />
   </div>
 
   <!-- Minimal floating topbar: Scene/Roster toggle + Settings icon -->
-  <header class="topbar" x-cloak>
+  <header class="topbar" x-show="view !== 'employee'" x-cloak>
     <div class="layout-switch glass" x-show="view === 'office'" role="group" aria-label="Crew view">
       <button @click="setOfficeLayout('scene')" :aria-pressed="officeLayout === 'scene'" aria-label="Scene" title="Scene">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#map"/></svg>
@@ -54,7 +57,7 @@
           :class="{ upper: item.upper }"
           :style="item.style"
           :data-status="item.person.status || 'active'"
-          @click="openEmployee(item.person)"
+          @click="openEmployee(item.person, $el)"
           :aria-label="item.person.name + ', ' + item.person.role_title"
         >
           <span class="scene-shadow"></span>
@@ -78,7 +81,7 @@
       </button>
 
       <div class="hire-actions">
-        <button class="btn btn-primary hire" @click="goHire()">
+        <button class="btn btn-primary hire" @click="goHire($el)">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>
           <span>Hire an agent</span>
         </button>
@@ -89,7 +92,7 @@
     <section class="roster" x-show="view === 'office' && officeLayout === 'roster'">
       <div class="roster-header">
         <h1>Your crew</h1>
-        <button class="btn btn-primary" @click="goHire()">
+        <button class="btn btn-primary" @click="goHire($el)">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>
           <span>Hire an agent</span>
         </button>
@@ -115,7 +118,7 @@
         <template x-for="person in filteredDirectory()" :key="person.id">
           <button
             class="member"
-            @click="openEmployee(person)"
+            @click="openEmployee(person, $el)"
             :title="person.name + ' · ' + person.role_title + ' · ' + person.model_name"
           >
             <span class="member-avatar" x-html="avatarHtml(person, true)"></span>
@@ -131,7 +134,7 @@
 
         <div class="empty-results" x-show="employees.length === 0">
           <p>No agents hired yet.</p>
-          <button class="btn btn-primary" @click="goHire()">
+          <button class="btn btn-primary" @click="goHire($el)">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#plus"/></svg>
             <span>Hire your first agent</span>
           </button>
@@ -147,7 +150,7 @@
     <!-- 3. HIRE BRIEF (STEP 01) -->
     <section class="panel brief" x-show="view === 'hire'">
       <div class="stepbar">
-        <button class="back" @click="goOffice()" :disabled="isBusy('audition')">
+        <button class="back" data-escape-back @click="goOffice()" :disabled="isBusy('audition')">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
           <span>Crew</span>
         </button>
@@ -188,7 +191,7 @@
     <!-- 4. CANDIDATE INTERVIEWS (STEP 02) -->
     <section class="panel interviews" x-show="view === 'candidates'">
       <div class="stepbar">
-        <button class="back" @click="view = 'hire'" :disabled="isAnyBusy('hire:')">
+        <button class="back" data-escape-back @click="view = 'hire'" :disabled="isAnyBusy('hire:')">
           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
           <span>Edit brief</span>
         </button>
@@ -245,7 +248,7 @@
     <template x-if="view === 'permissions' && activeEmployee">
       <section class="panel permissions">
         <div class="stepbar">
-          <button class="back" :disabled="isBusy('day1')" @click="activeEmployee.status === 'onboarding' ? goOffice() : openEmployee(activeEmployee)">
+          <button class="back" data-escape-back :disabled="isBusy('day1')" @click="activeEmployee.status === 'onboarding' ? goOffice() : openEmployee(activeEmployee)">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
             <span x-text="activeEmployee.status === 'onboarding' ? 'Crew' : activeEmployee.name"></span>
           </button>
@@ -480,104 +483,45 @@
 
     <!-- 6. EMPLOYEE DETAIL (PROFILE + JOURNAL + CHAT) -->
     <template x-if="view === 'employee' && activeEmployee">
-      <section class="panel detail">
-        <div class="stepbar">
-          <button class="back" @click="goOffice()">
+      <section class="panel detail" x-data="{ wide: window.innerWidth >= 760, profileOpen: false }"
+               x-init="profileOpen = wide; $watch('wide', value => profileOpen = value)"
+               @resize.window="wide = window.innerWidth >= 760">
+        <div class="detail-header">
+          <button class="back" data-escape-back @click="goOffice()" aria-label="Crew" title="Back to crew (Esc)">
             <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>
             <span>Crew</span>
           </button>
-          <span :class="statusPillClass(activeEmployee.status)">
-            <i></i><span x-text="statusLabel(activeEmployee.status)"></span>
-          </span>
+          <div class="tabs" @click="if (!wide) profileOpen = false">
+            <button :aria-pressed="detailTab === 'chat'" @click="detailTab = 'chat'">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message-circle"/></svg>
+              <span>Chat</span>
+            </button>
+            <button :aria-pressed="detailTab === 'blog'" @click="detailTab = 'blog'">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#book-open"/></svg>
+              <span>Journal</span>
+            </button>
+          </div>
+          <button class="profile-toggle" :aria-expanded="profileOpen" aria-controls="employee-profile"
+                  :data-escape-back="!wide && profileOpen ? 'profile' : null"
+                  :title="profileOpen ? 'Hide profile' : 'Show profile'"
+                  :aria-label="(profileOpen ? 'Hide profile' : 'Show profile') + ' · ' + statusLabel(activeEmployee.status)"
+                  @click="profileOpen = !profileOpen">
+            <span class="toggle-name" x-show="!profileOpen" x-text="activeEmployee.name"></span>
+            <span :class="statusPillClass(activeEmployee.status)">
+              <i></i><span x-text="statusLabel(activeEmployee.status)"></span>
+            </span>
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#panel-right"/></svg>
+          </button>
+          <button class="round" @click="openSettings()" aria-label="Settings" title="Settings">
+            <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg>
+          </button>
         </div>
 
-        <div class="detail-layout">
-          <aside class="profile">
-            <button class="portrait" @click="openAvatarPicker()" aria-label="Choose avatar" title="Choose avatar">
-              <span class="portrait-svg" x-html="avatarHtml(activeEmployee)"></span>
-              <span class="edit-badge"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg></span>
-            </button>
-            <h1 x-text="activeEmployee.name"></h1>
-            <strong x-text="activeEmployee.role_title"></strong>
-            <p class="meta" x-text="modelAndCost(activeEmployee)"></p>
-
-            <div class="sidebar-actions">
-              <button class="btn" @click="openActiveWorkspace()">
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg>
-                <span>Workspace</span>
-              </button>
-              <button
-                class="btn"
-                x-show="activeEmployee.browser_port || (activeEmployee.permissions?.browser_logins || []).length"
-                :disabled="isBusy('browser:sidebar')"
-                @click="openBrowser()"
-              >
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#globe"/></svg>
-                <span x-text="isBusy('browser:sidebar') ? 'Opening…' : 'Open browser'"></span>
-              </button>
-              <button class="btn" @click="openPermissionsForActive()">
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#shield-check"/></svg>
-                <span>Permissions</span>
-              </button>
-              <button class="btn" @click="copyActiveSshKey()">
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>
-                <span>Copy SSH key</span>
-              </button>
-            </div>
-
-            <button class="back danger" @click="$refs.remove.showModal()">
-              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
-              <span>Remove agent</span>
-            </button>
-          </aside>
-
+        <div class="detail-layout" :class="{ 'with-profile': profileOpen }">
           <div class="detail-main">
-            <div class="tabs">
-              <button :aria-pressed="detailTab === 'blog'" @click="detailTab = 'blog'">
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#book-open"/></svg>
-                <span>Journal</span>
-              </button>
-              <button :aria-pressed="detailTab === 'chat'" @click="detailTab = 'chat'; $nextTick(() => scrollChatBottom())">
-                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message-circle"/></svg>
-                <span>Chat</span>
-              </button>
-            </div>
-
-            <div class="alert" x-show="activeEmployee.last_error" x-text="activeEmployee.last_error"></div>
-            <div class="attention-banner" x-show="activeEmployee.attention_note">
-              <div>
-                <strong>Needs your attention</strong>
-                <p x-text="activeEmployee.attention_note"></p>
-              </div>
-              <button class="btn btn-sm" @click="dismissAttention()">Dismiss</button>
-            </div>
-
             <!-- Journal Tab -->
             <template x-if="detailTab === 'blog'">
-              <div>
-                <div class="schedule">
-                  <div>
-                    <h3><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#clock-3"/></svg> Check-ins</h3>
-                    <p class="meta" x-show="activeEmployee.last_run_at" x-text="'Last run ' + formatTime(activeEmployee.last_run_at)"></p>
-                    <p
-                      class="meta"
-                      x-show="activeEmployee.schedule_enabled && activeEmployee.next_run_at"
-                      x-text="'Next run ' + formatTime(activeEmployee.next_run_at) + (activeEmployee.next_run_reason ? ' — ' + activeEmployee.next_run_reason : '')"
-                    ></p>
-                    <p
-                      class="meta"
-                      x-show="activeEmployee.schedule_enabled && !activeEmployee.next_run_at"
-                    >Scheduling next check-in…</p>
-                  </div>
-                  <button class="btn btn-primary btn-sm" :disabled="isActiveBusy()" @click="triggerManualCheckin()">
-                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>
-                    <span>Run now</span>
-                  </button>
-                  <div class="schedule-row">
-                    <label><input type="checkbox" x-model="activeEmployee.schedule_enabled" @change="saveSchedule()" /> Automatic check-ins</label>
-                  </div>
-                </div>
-
+              <div class="journal" tabindex="0">
                 <div class="journal-empty" x-show="activeBlogEntries.length === 0">
                   <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#notebook-pen"/></svg>
                   <h2 x-text="activeEmployee.name + '’s journal'"></h2>
@@ -594,55 +538,205 @@
             </template>
 
             <!-- Chat Tab -->
-            <template x-if="detailTab === 'chat'">
-              <div class="chat-panel">
-                <div class="chat-header">
-                  <strong x-text="'Chat with ' + activeEmployee.name"></strong>
-                  <span class="meta" x-text="activeMessages.length + ' entries'"></span>
+            <div class="chat-panel" x-show="detailTab === 'chat'" x-data="chatTimeline(activeEmployee.id)"
+                 x-effect="syncTimeline(activeMessages.length, detailTab === 'chat' && (wide || !profileOpen))"
+                 @dragover="if ($event.dataTransfer.types.includes('Files')) { $event.preventDefault(); draggingImages = !isActiveBusy() && !readingImages }"
+                 @dragleave="if (!$el.contains($event.relatedTarget)) draggingImages = false"
+                 @drop="draggingImages = false; if ($event.dataTransfer.files.length) { $event.preventDefault(); attachImages($event.dataTransfer.files) }"
+                 @paste="if ($event.clipboardData.files.length) { $event.preventDefault(); attachImages($event.clipboardData.files) }"
+                 @visibilitychange.document="syncTimeline(activeMessages.length, detailTab === 'chat' && (wide || !profileOpen))">
+              <div class="image-drop" x-show="draggingImages">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"/></svg>
+                <span x-text="'Drop images to attach to your message to ' + activeEmployee.name"></span>
+              </div>
+              <dialog class="chat-image-viewer" x-ref="imageViewer" aria-label="Attached image"
+                      @click="$el.close()" @close="$refs.fullImage.removeAttribute('src')">
+                <img x-ref="fullImage" alt="Attached image" />
+                <button class="round" aria-label="Close image"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+              </dialog>
+              <div class="chat-scroll">
+                <div class="chat-feed" x-ref="feed" tabindex="0" role="region"
+                     :aria-label="'Chat with ' + activeEmployee.name" @scroll="rememberPosition()">
+                  <div class="reading-column">
+                    <template x-for="(m, index) in activeMessages" :key="m.id">
+                      <article class="chat-entry" :class="'entry-' + m.role">
+                        <template x-if="index === unreadAt">
+                          <div class="unread-divider">Unread messages</div>
+                        </template>
+                        <div class="message-body">
+                          <template x-if="m.prompt">
+                            <details class="reply-context">
+                              <summary>
+                                <strong x-text="m.prompt.label + (m.resumed ? ' · Resumed' : '')"></strong>
+                                <span class="prompt-preview" x-text="m.prompt.preview"></span>
+                                <time :datetime="m.timestamp" x-text="formatTime(m.timestamp)"></time>
+                                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
+                              </summary>
+                              <div x-text="m.content"></div>
+                            </details>
+                          </template>
+                          <template x-if="m.role === 'user' && !m.prompt">
+                            <div class="user-message">
+                              <template x-if="m.images.length">
+                                <div class="message-images">
+                                  <template x-for="(src, i) in m.images" :key="i">
+                                    <button type="button" @click="$refs.fullImage.src = src; $refs.imageViewer.showModal()"
+                                            :aria-label="'View image ' + (i + 1)">
+                                      <img :src="src" loading="lazy" :alt="'Attached image ' + (i + 1)" />
+                                    </button>
+                                  </template>
+                                </div>
+                              </template>
+                              <div class="msg-plain" x-show="m.content" x-text="m.content"></div>
+                              <time :datetime="m.timestamp" x-text="(m.resumed ? 'Resumed · ' : '') + formatTime(m.timestamp)"></time>
+                            </div>
+                          </template>
+                          <template x-if="m.role !== 'user'">
+                            <header class="byline">
+                              <strong x-text="m.role === 'assistant' ? activeEmployee.name : 'System'"></strong>
+                              <time class="meta" :datetime="m.timestamp" x-text="formatTime(m.timestamp)"></time>
+                            </header>
+                          </template>
+                          <template x-if="m.activity.length">
+                            <details class="activity" x-data="{ expanded: false }" @toggle.self="expanded = $el.open">
+                              <summary x-text="'Activity (' + m.activity.length + ')'"></summary>
+                              <template x-if="expanded">
+                                <div>
+                                  <template x-for="step in m.activity" :key="step.id">
+                                    <details class="msg-tool">
+                                      <summary x-text="step.summary"></summary>
+                                      <pre x-text="step.content"></pre>
+                                    </details>
+                                  </template>
+                                </div>
+                              </template>
+                            </details>
+                          </template>
+                          <template x-if="m.role === 'assistant'">
+                            <div class="msg msg-assistant" x-markdown="m.content"></div>
+                          </template>
+                          <template x-if="m.role === 'system'">
+                            <div class="msg msg-plain" x-text="m.content"></div>
+                          </template>
+                        </div>
+                      </article>
+                    </template>
+                  </div>
+                  <div class="chat-empty" x-show="!activeMessages.length && !isActiveBusy()">
+                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#message-circle"/></svg>
+                    <h2 x-text="'Chat with ' + activeEmployee.name"></h2>
+                    <p>Send a message to start the conversation.</p>
+                  </div>
                 </div>
+                <button class="jump-latest" x-show="!atBottom" @click="jumpToLatest()" aria-label="Jump to latest">
+                  <span x-show="newBelow">New messages</span>
+                  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron-down"/></svg>
+                </button>
+              </div>
 
-                <div class="chat-feed" id="chat-feed">
-                  <template x-for="m in activeMessages" :key="m.id">
-                    <div>
-                      <template x-if="m.role === 'user'">
-                        <div class="msg msg-user" x-text="m.content"></div>
-                      </template>
-                      <template x-if="m.role === 'assistant'">
-                        <div class="msg msg-assistant" x-markdown="m.content"></div>
-                      </template>
-                      <template x-if="m.role === 'tool'">
-                        <details class="msg-tool">
-                          <summary x-text="'Tool: ' + (m.tool_name || 'call')"></summary>
-                          <pre x-text="m.content"></pre>
-                        </details>
-                      </template>
-                      <template x-if="m.role === 'system'">
-                        <div class="msg msg-system" x-text="m.content"></div>
-                      </template>
-                    </div>
-                  </template>
-                  <template x-if="isActiveBusy()">
-                    <div class="msg msg-assistant pending">
-                      <span class="spinner"></span>
-                      <span x-text="activeEmployee.name + ' is working…'"></span>
-                    </div>
-                  </template>
-                </div>
-
+              <div class="chat-footer">
+                <template x-if="isActiveBusy()">
+                  <div class="msg pending" role="status">
+                    <span class="spinner"></span>
+                    <span x-text="activeEmployee.name + ' is working…'"></span>
+                  </div>
+                </template>
                 <form class="chat-composer" @submit.prevent="sendChat()">
+                  <div class="draft-images" x-show="chatDraft.images.length || readingImages">
+                    <template x-for="(image, i) in chatDraft.images" :key="i">
+                      <div class="draft-image">
+                        <img :src="image.url" :alt="image.name" :title="image.name" />
+                        <button type="button" :aria-label="'Remove ' + image.name" @click="chatDraft.images.splice(i, 1)">
+                          <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
+                        </button>
+                      </div>
+                    </template>
+                    <span class="spinner" role="status" aria-label="Reading images" x-show="readingImages"></span>
+                  </div>
+                  <input type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif" x-ref="imagePicker"
+                         @change="attachImages($el.files); $el.value = ''" />
+                  <button class="attach-image" type="button" aria-label="Attach images" title="Attach images or drop them into chat"
+                          :disabled="isActiveBusy() || readingImages" @click="$refs.imagePicker.click()">
+                    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"/></svg>
+                  </button>
                   <textarea
-                    x-model="chatInput"
+                    x-model="chatDraft.text" rows="1"
                     :disabled="isActiveBusy()"
-                    :placeholder="isActiveBusy() ? (activeEmployee.name + ' is working…') : ('Message ' + activeEmployee.name + '…')"
+                    :placeholder="'Message ' + activeEmployee.name + '…'"
                     @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); sendChat(); }"
                   ></textarea>
-                  <button type="submit" class="btn btn-primary" :disabled="isActiveBusy() || !chatInput.trim()" aria-label="Send message">
+                  <button type="submit" class="btn btn-primary" :disabled="!canSendChat" aria-label="Send message">
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#send-horizontal"/></svg>
                   </button>
                 </form>
               </div>
-            </template>
+            </div>
           </div>
+
+          <aside class="profile" id="employee-profile" x-show="profileOpen">
+            <button class="portrait" @click="openAvatarPicker()" aria-label="Choose avatar" title="Choose avatar">
+              <img class="portrait-scene" :src="'/static/scenes/' + currentScene().id + '.webp'" alt="" />
+              <span class="portrait-svg" x-html="avatarHtml(activeEmployee)"></span>
+              <span class="edit-badge"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg></span>
+            </button>
+            <h1 x-text="activeEmployee.name"></h1>
+            <strong x-text="activeEmployee.role_title"></strong>
+            <p class="meta" x-text="modelAndCost(activeEmployee)"></p>
+
+            <dl class="run-times">
+              <dt>Last run</dt>
+              <dd x-text="formatTime(activeEmployee.last_run_at) || 'No runs yet'"></dd>
+              <dt x-text="checkins[activeEmployee.id] ? 'Check-in' : 'Next run'"></dt>
+              <dd class="next-run" aria-live="polite">
+                <button type="button" class="run-now" :disabled="isActiveBusy()" @click="runCheckin()"
+                        :aria-label="checkins[activeEmployee.id]?.label || 'Run check-in now'"
+                        :title="isActiveBusy() ? activeEmployee.name + ' is already working' : 'Run check-in now'">
+                  <svg x-show="!isActiveBusy()" class="icon" aria-hidden="true"><use href="/static/icons.svg#play"/></svg>
+                  <span x-show="isActiveBusy()" class="spinner" aria-hidden="true"></span>
+                  <span :class="{ 'run-label': !isActiveBusy() }"
+                        x-text="checkins[activeEmployee.id]?.label || (isActiveBusy() ? 'Busy' : 'Run')"></span>
+                </button>
+                <span x-show="!checkins[activeEmployee.id]" x-text="activeEmployee.schedule_enabled ? (formatTime(activeEmployee.next_run_at) || 'Scheduling…') : 'Paused'"></span>
+              </dd>
+            </dl>
+
+            <div class="alert" x-show="activeEmployee.last_error" x-text="activeEmployee.last_error"></div>
+            <div class="attention-banner" x-show="activeEmployee.attention_note">
+              <strong>Needs your attention</strong>
+              <div x-markdown="activeEmployee.attention_note"></div>
+              <button @click="dismissAttention()">Dismiss</button>
+            </div>
+
+            <div class="sidebar-actions">
+              <button class="profile-action" @click="openActiveWorkspace()">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg>
+                <span>Workspace</span>
+              </button>
+              <button
+                class="profile-action"
+                x-show="activeEmployee.browser_port || (activeEmployee.permissions?.browser_logins || []).length"
+                :disabled="isBusy('browser:sidebar')"
+                @click="openBrowser()"
+              >
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#globe"/></svg>
+                <span x-text="isBusy('browser:sidebar') ? 'Opening…' : 'Open browser'"></span>
+              </button>
+              <button class="profile-action" @click="openPermissionsForActive()">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#shield-check"/></svg>
+                <span>Permissions</span>
+              </button>
+              <button class="profile-action" @click="copyActiveSshKey()">
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>
+                <span>Copy SSH key</span>
+              </button>
+            </div>
+
+            <button class="back danger" @click="$refs.remove.showModal()" :disabled="isActiveBusy() || readingImages"
+                    :title="isActiveBusy() ? 'Wait for the current task to finish' : ''">
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>
+              <span>Remove agent</span>
+            </button>
+          </aside>
         </div>
       </section>
     </template>
@@ -710,7 +804,7 @@
     <p>This permanently deletes their workspace, journal, and conversations.</p>
     <div class="actions">
       <button class="btn" @click="$refs.remove.close()">Cancel</button>
-      <button class="btn danger" @click="$refs.remove.close(); removeActiveEmployee()">Remove agent</button>
+      <button class="btn danger" :disabled="isActiveBusy() || readingImages" @click="$refs.remove.close(); removeActiveEmployee()">Remove agent</button>
     </div>
   </dialog>
 </body>

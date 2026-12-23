@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -11,9 +13,10 @@ from typing import Any, cast
 import pytest
 from callable_ai.responses import _get_response_tools_definition
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from perfectcrew import server
-from perfectcrew.core import ai_models, hr, tools, work
+from perfectcrew.core import ai_models, chat_images, hr, tools, work
 from perfectcrew.core.config import Config, load_config, save_config
 from perfectcrew.core.hr import (
     Employee,
@@ -180,6 +183,7 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         # Metadata keys saved in history.json are stripped before replaying back to the LLM.
         for item in input:
             assert "timestamp" not in item
+            assert "from_chat" not in item
             assert "response_id" not in item
             assert "usage" not in item
         # Encrypted reasoning from Turn 1 stays intact across Day 1 and chat!
@@ -347,6 +351,10 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         )
         assert chat_resp.status_code == 200
         history = chat_resp.json()["history"]
+        assert any(
+            item.get("from_chat") and item["content"] == "Any updates?"
+            for item in history
+        )
         assert len(history) >= 6
         assert all(item.get("role") != "system" for item in history)
         assert all("timestamp" in item for item in history)
@@ -1140,7 +1148,7 @@ async def test_sandbox_env_compact_mcp_and_replay_pruning(
             ],
         },
     ]
-    prepared = work._optimize_llm_input(history_items)
+    prepared = work._optimize_llm_input(history_items, emp)
     assert len(prepared[0]["output"]) < 25_000
     assert "omitted from older tool output" in prepared[0]["output"]
     assert len(prepared[1]["output"]) == 40_000
@@ -1374,3 +1382,93 @@ def test_has_unfinished_turn_detects_commentary_phase(isolated_env: Path) -> Non
         ],
     )
     assert work.has_unfinished_turn(emp) is False
+
+
+def test_chat_image_validation_and_replay(isolated_env: Path) -> None:
+    emp = Employee(
+        id="image-chat",
+        name="Ava",
+        model_name="test",
+        status="active",
+        attention_note="Waiting",
+    )
+    hr.save_employee(emp)
+    original = Path("perfectcrew/static/scenes/cove.webp").read_bytes()
+    url = "data:image/webp;base64," + base64.b64encode(original).decode("ascii")
+    jpeg = BytesIO()
+    Image.new("RGB", (20, 20)).save(jpeg, "JPEG")
+    truncated = base64.b64encode(jpeg.getvalue()[:-4]).decode("ascii")
+    with TestClient(server.app) as client:
+        for images in (
+            [],
+            ["https://example.com/remote.png"],
+            ["data:image/png;base64,@@@"],
+            [f"data:image/jpeg;base64,{truncated}"],
+            [url, "data:image/png;base64,SGVsbG8="],
+            [url.replace("image/webp", "image/png")],
+            [url] * 5,
+        ):
+            response = client.post(
+                f"/api/employees/{emp.id}/chat", json={"images": images}
+            )
+            assert response.status_code == 400
+        assert hr.get_employee(emp.id).attention_note == "Waiting"
+        assert work.get_history(emp) == []
+        assert not (emp.workspace_path / "chat-images").exists()
+
+    path = chat_images.save_images(emp, chat_images.decode_images([url]))[0]
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "input_image", "image_url": path}]}
+    ]
+    prepared = work._optimize_llm_input(history, emp)
+    assert prepared[0]["content"] == [
+        {"type": "input_image", "image_url": url, "detail": "auto"}
+    ]
+    assert history[0]["content"][0]["image_url"] == path
+    history[0]["timestamp"] = "2020-01-01T00:00:00Z"
+    older = work._optimize_llm_input(history, emp)
+    assert path in older[0]["content"][0]["text"]
+    assert url not in str(older)
+    (emp.workspace_path / path).unlink()
+    del history[0]["timestamp"]
+    assert (
+        "unavailable" in work._optimize_llm_input(history, emp)[0]["content"][0]["text"]
+    )
+
+
+def test_employee_poll_only_reads_changed_history(isolated_env: Path) -> None:
+    emp = Employee(id="poll", name="Ava", model_name="test", status="active")
+    hr.save_employee(emp)
+    work.save_history(emp, [{"role": "assistant", "content": "Before"}])
+    url = f"/api/employees/{emp.id}"
+    with TestClient(server.app) as client:
+        first = client.get(url).json()
+        assert first["history"][0]["content"] == "Before"
+        params = {"history_revision": first["history_revision"]}
+        emp.attention_note = "Ready"
+        hr.save_employee(emp)
+        unchanged = client.get(url, params=params).json()
+        assert "history" not in unchanged
+        assert unchanged["employee"]["attention_note"] == "Ready"
+        work.save_history(emp, [{"role": "assistant", "content": "Edited"}])
+        changed = client.get(url, params=params).json()
+        assert changed["history_revision"] != first["history_revision"]
+        assert changed["history"][0]["content"] == "Edited"
+
+
+def test_chat_batch_rolls_back_partial_writes(
+    isolated_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emp = Employee(id="rollback", name="Ava", model_name="test")
+    # A filename collision must neither overwrite an existing image nor leave
+    # the first file of a rejected batch in the workspace.
+    folder = emp.workspace_path / "chat-images"
+    folder.mkdir()
+    existing = folder / "existing.png"
+    existing.write_bytes(b"original")
+    ids = iter(["first", "existing"])
+    monkeypatch.setattr(chat_images, "uuid4", lambda: SimpleNamespace(hex=next(ids)))
+    with pytest.raises(FileExistsError):
+        chat_images.save_images(emp, [("png", b"one"), ("png", b"two")])
+    assert list(folder.iterdir()) == [existing]
+    assert existing.read_bytes() == b"original"

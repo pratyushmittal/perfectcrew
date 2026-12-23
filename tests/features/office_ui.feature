@@ -71,3 +71,112 @@ Feature: Perfect Crew Web UI
     When the slow chat for "Maya" finishes
     Then I am still viewing "Leo" with reply "Leo reply: Quick hello"
     And there are no browser console or page errors
+
+  Scenario: Reading a continuous conversation while the employee checks in
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And "Maya" has a long reply with tool calls and a schedule update
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    Then the reader opens on the reply with the activity collapsed
+    And I see run times and a check-in button in Chat and Journal
+    When I scroll down the reply and "Maya" checks in again
+    Then the reader keeps my place
+    And I can scroll to new messages without losing my draft
+    When I reload the page
+    And I open "Maya" from the scene stage
+    Then I resume at the latest message without an unread divider
+    And there are no browser console or page errors
+
+  Scenario: Identifying the reminder behind a resumed reply
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And employee replies are mocked
+    And "Maya" resumed a scheduled reminder
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    Then I can expand the original reminder above the resumed reply
+    When I send the chat message "[Automated Schedule Check] What does this mean?"
+    Then the chat feed for "Maya" shows the reply "Maya reply: [Automated Schedule Check] What does this mean?"
+    And there are no browser console or page errors
+
+  Scenario: Restoring progress within a long reply and finding new messages after a reload
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And "Maya" has a long reply with tool calls and a schedule update
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I read part of the long reply
+    And I reload the page
+    And I open "Maya" from the scene stage
+    Then I resume partway through the long reply
+    When I jump to the bottom and return to the crew
+    And "Maya" sends two updates while I am away
+    And I reload the page
+    And I open "Maya" from the scene stage
+    Then I see the unread divider and the first new update
+    And there are no browser console or page errors
+
+  Scenario: Escape closes one layer at a time and keeps chat drafts separate
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And "Maya" has a long reply with tool calls and a schedule update
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    Then Escape backs out of dialogs, activity and permissions before leaving the employee
+    And Escape leaves my draft with the right employee
+    And Escape closes the narrow profile before returning to the crew
+    And there are no browser console or page errors
+
+  Scenario: Escape follows the hiring steps
+    Given a configured Perfect Crew office with mocked LLM auditions
+    When I open the app in the browser
+    And I submit a job brief to interview candidates
+    Then I see candidate "Maya" in the interview list
+    And Escape returns to my brief and then the crew
+    And there are no browser console or page errors
+
+  Scenario: Starting a check-in early from the employee profile
+    Given a Perfect Crew office with active employees "Maya" and "Leo" and a slow chat for "Maya"
+    And "Maya" has a scheduled reminder
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I run the check-in now
+    Then the chat view shows "Maya is working…"
+    And the reminder runs once and the button becomes available again
+    And there are no browser console or page errors
+
+  Scenario: An accepted check-in fails before the first response
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And check-ins fail before reaching the model
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I start a check-in from Journal
+    Then I see the check-in error and can retry
+    And there are no browser console or page errors
+
+  Scenario: Dropping, pasting and picking images in employee chat
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And employee replies are mocked
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I drop two images and remove one
+    Then the image draft stays with Maya
+    When I send the chat message "What do you see?"
+    Then the employee receives the caption and image
+    When I paste an image and choose another to send without text
+    And I reload the page
+    And I open "Maya" from the scene stage
+    Then I can open the saved images in chat
+    And there are no browser console or page errors
+
+  Scenario: Image draft survives a rejected send
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I drop two images and remove one
+    And the server rejects my captioned image
+    Then my caption and image are ready to retry
+
+  Scenario: A delayed page load cannot replace the selected employee
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    When I open the app in the browser
+    And I open Leo while Maya is still loading
+    Then I am on the detail page for "Leo"
+    And there are no browser console or page errors

@@ -10,7 +10,7 @@ import subprocess
 import webbrowser
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +18,13 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from openai.types.responses import Response
+from openai.types.responses import (
+    EasyInputMessageParam,
+    Response,
+    ResponseInputMessageContentListParam,
+)
 
-from perfectcrew.core import ai_models, avatars, hr, scheduler, work
+from perfectcrew.core import ai_models, avatars, chat_images, hr, scheduler, work
 from perfectcrew.core.browser import open_employee_browser
 from perfectcrew.core.config import load_config, redacted_config, save_config
 from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
@@ -50,7 +54,13 @@ class _HireSelectRequest:
 
 @dataclass
 class _ChatRequest:
-    message: str
+    message: str = ""
+    images: list[str] = field(default_factory=list)
+
+
+class _ChatMessage(EasyInputMessageParam):
+    # A pasted prompt can start with the same text as an automated reminder.
+    from_chat: bool
 
 
 @dataclass
@@ -98,6 +108,14 @@ def _is_working(employee_id: str) -> bool:
     return work.is_working(employee_id) or employee_id in _active_bg_turns
 
 
+def _ensure_idle(employee: Employee) -> None:
+    if _is_working(employee.id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{employee.name} is already working on a task.",
+        )
+
+
 def _employee_payload(employee: Employee) -> dict[str, Any]:
     data = asdict(employee)
     if _is_working(employee.id):
@@ -124,18 +142,23 @@ def _start_background_turn(
     employee: Employee,
     runner: Callable[[], Awaitable[Any]],
 ) -> dict[str, Any]:
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
+    _ensure_idle(employee)
     _active_bg_turns.add(employee.id)
 
     async def _bg() -> None:
         try:
             await runner()
-        except Exception:
+        except Exception as exc:
             logger.warning("Background turn failed for %s", employee.id, exc_info=True)
+            # Failures before the model call never reach work.get_response's error handler.
+            try:
+                latest = hr.get_employee(employee.id)
+                error = f"{type(exc).__name__}: {exc}"
+                if latest.last_error != error:
+                    latest.last_error = error
+                    hr.save_employee(latest)
+            except (ValueError, OSError):
+                logger.warning("Could not save background error for %s", employee.id)
         finally:
             _active_bg_turns.discard(employee.id)
 
@@ -203,6 +226,10 @@ def _config_payload() -> dict[str, Any]:
     return {
         **redacted_config(),
         "models": [m.name for m in ai_models.AUDITION_MODELS],
+        "chat_images": {
+            "count": chat_images.MAX_IMAGES,
+            "bytes": chat_images.MAX_BYTES,
+        },
     }
 
 
@@ -259,13 +286,24 @@ async def api_hire_select(payload: _HireSelectRequest) -> dict[str, Any]:
     return {"employee": _employee_payload(emp)}
 
 
+def _history_payload(
+    employee: Employee, known_revision: str | None = None
+) -> dict[str, Any]:
+    revision = work.history_revision(employee)
+    if revision == known_revision:
+        return {"history_revision": revision}
+    return {"history_revision": revision, "history": work.get_history(employee)}
+
+
 @app.get("/api/employees/{employee_id}")
-async def get_employee_detail(employee_id: str) -> dict[str, Any]:
+async def get_employee_detail(
+    employee_id: str, history_revision: str | None = None
+) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     return {
         "employee": _employee_payload(employee),
         "blog_entries": hr.get_blog_entries(employee),
-        "history": work.get_history(employee),
+        **_history_payload(employee, history_revision),
         "workspace_path": str(employee.workspace_path),
     }
 
@@ -292,6 +330,8 @@ async def api_employee_ssh_key(employee_id: str) -> dict[str, str]:
 
 @app.delete("/api/employees/{employee_id}")
 async def delete_employee(employee_id: str) -> dict[str, bool]:
+    # A live turn would recreate the deleted workspace on its next checkpoint.
+    _ensure_idle(_require_employee(employee_id))
     if not hr.delete_employee(employee_id):
         raise HTTPException(status_code=404, detail="Employee not found")
     return {"deleted": True}
@@ -426,25 +466,40 @@ async def api_start_day1(employee_id: str, sync: bool = False) -> dict[str, Any]
 @app.post("/api/employees/{employee_id}/chat")
 async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
     employee = _require_employee(employee_id)
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
-    if not payload.message.strip():
+    _ensure_idle(employee)
+    if not payload.message.strip() and not payload.images:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    content: str | ResponseInputMessageContentListParam = payload.message
+    if payload.images:
+        try:
+            images = await asyncio.to_thread(chat_images.decode_images, payload.images)
+            # A scheduled turn or deletion can race with image decoding.
+            employee = _require_employee(employee_id)
+            _ensure_idle(employee)
+            paths = chat_images.save_images(employee, images)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail="Could not save the attached images."
+            ) from exc
+        content = []
+        if payload.message.strip():
+            content.append({"type": "input_text", "text": payload.message})
+        for path in paths:
+            content.append({"type": "input_image", "image_url": path, "detail": "auto"})
     if employee.attention_note:
         employee.attention_note = ""
         hr.save_employee(employee)
     history = work.get_history(employee)
-    history.append({"role": "user", "content": payload.message})
+    history.append(_ChatMessage(role="user", content=content, from_chat=True))
     try:
         response, cost = await work.get_response(employee, history)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {
         **_turn_payload(employee, response, cost),
-        "history": work.get_history(employee),
+        **_history_payload(employee),
     }
 
 
@@ -503,7 +558,12 @@ async def index() -> HTMLResponse:
     index_file = _STATIC_DIR / "index.html"
     if not index_file.exists():
         return HTMLResponse("<h1>Perfect Crew UI missing</h1>", status_code=500)
-    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+    # Keep the embedded WebView's cached handlers and styles in sync with the HTML.
+    html = index_file.read_text(encoding="utf-8")
+    for asset in ("app.js", "chat.js", "styles.css"):
+        version = (_STATIC_DIR / asset).stat().st_mtime_ns
+        html = html.replace(f"{asset}?v=local", f"{asset}?v={version}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 def main() -> None:

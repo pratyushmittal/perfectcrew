@@ -16,7 +16,7 @@ from callable_ai import get_structured_response as _callable_get_structured_resp
 from openai.types.responses import ParsedResponse, Response, ResponseInputParam
 from pydantic import BaseModel
 
-from perfectcrew.core import ai_models, hr, tools
+from perfectcrew.core import ai_models, chat_images, hr, tools
 from perfectcrew.core.hr import Employee
 from perfectcrew.core.utils import atomic_write_text, utc_now_iso
 
@@ -24,6 +24,7 @@ __all__ = [
     "get_history",
     "get_response",
     "has_unfinished_turn",
+    "history_revision",
     "is_working",
     "save_history",
 ]
@@ -33,6 +34,7 @@ __all__ = [
 # - `response_id`, `usage`: stamped by `get_response` onto the final assistant item from the API `Response`.
 # - `parsed_arguments` (and `parsed` inside `content` parts): attached client-side by `client.responses.parse(...)`.
 _STRIPPED_RESPONSE_KEYS = {
+    "from_chat",
     "parsed_arguments",
     "response_id",
     "timestamp",
@@ -135,12 +137,21 @@ def _is_stale_item(item: dict[str, Any], cutoff: datetime) -> bool:
     return ts.astimezone(UTC) < cutoff
 
 
-def _optimize_llm_input(items: list[dict[str, Any]]) -> list[Any]:
+def _optimize_llm_input(items: list[dict[str, Any]], employee: Employee) -> list[Any]:
     """Strip persisted metadata, and trim stale (>1h) images and oversized tool outputs."""
     cutoff = datetime.now(UTC) - _MAX_REPLAY_ITEM_AGE
     prepared: list[Any] = []
     for item in items:
         cleaned = _strip_for_llm(item)
+        if cleaned.get("role") == "user" and _has_input_image(cleaned.get("content")):
+            stale = _is_stale_item(item, cutoff)
+            cleaned["content"] = [
+                chat_images.model_image(employee, part["image_url"], stale=stale)
+                if part.get("type") == "input_image"
+                and part.get("image_url", "").startswith("chat-images/")
+                else part
+                for part in cleaned["content"]
+            ]
         if (
             isinstance(cleaned, dict)
             and cleaned.get("type") == "function_call_output"
@@ -166,6 +177,15 @@ def _stamp_response_metadata(
         item["usage"] = usage.model_dump(mode="json", exclude_none=True)
     elif isinstance(usage, dict):
         item["usage"] = usage
+
+
+def history_revision(employee: Employee) -> str:
+    """Identify a snapshot cheaply. History writes atomically replace the file."""
+    try:
+        stat = _history_path(employee).stat()
+    except FileNotFoundError:
+        return "empty"
+    return f"{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_size}"
 
 
 def get_history(employee: Employee) -> ResponseInputParam:
@@ -316,7 +336,7 @@ async def get_response[T: BaseModel](
             instructions = employee.instructions or None
             live_input = cast(
                 ResponseInputParam,
-                _optimize_llm_input(base_history),
+                _optimize_llm_input(base_history, employee),
             )
 
             async with get_client(ai_model) as client:
