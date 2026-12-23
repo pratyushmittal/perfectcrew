@@ -34,6 +34,7 @@ __all__ = [
 # - `response_id`, `usage`: stamped by `get_response` onto the final assistant item from the API `Response`.
 # - `parsed_arguments` (and `parsed` inside `content` parts): attached client-side by `client.responses.parse(...)`.
 _STRIPPED_RESPONSE_KEYS = {
+    "from_chat",
     "parsed_arguments",
     "response_id",
     "timestamp",

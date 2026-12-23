@@ -18,7 +18,11 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from openai.types.responses import Response, ResponseInputMessageContentListParam
+from openai.types.responses import (
+    EasyInputMessageParam,
+    Response,
+    ResponseInputMessageContentListParam,
+)
 
 from perfectcrew.core import ai_models, avatars, chat_images, hr, scheduler, work
 from perfectcrew.core.browser import open_employee_browser
@@ -52,6 +56,11 @@ class _HireSelectRequest:
 class _ChatRequest:
     message: str = ""
     images: list[str] = field(default_factory=list)
+
+
+class _ChatMessage(EasyInputMessageParam):
+    # A pasted prompt can start with the same text as an automated reminder.
+    from_chat: bool
 
 
 @dataclass
@@ -475,7 +484,7 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
         employee.attention_note = ""
         hr.save_employee(employee)
     history = work.get_history(employee)
-    history.append({"role": "user", "content": content})
+    history.append(_ChatMessage(role="user", content=content, from_chat=True))
     try:
         response, cost = await work.get_response(employee, history)
     except Exception as exc:
@@ -543,7 +552,7 @@ async def index() -> HTMLResponse:
         return HTMLResponse("<h1>Perfect Crew UI missing</h1>", status_code=500)
     # Keep the embedded WebView's cached handlers and styles in sync with the HTML.
     html = index_file.read_text(encoding="utf-8")
-    for asset in ("app.js", "styles.css"):
+    for asset in ("app.js", "chat.js", "styles.css"):
         version = (_STATIC_DIR / asset).stat().st_mtime_ns
         html = html.replace(f"{asset}?v=local", f"{asset}?v={version}")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

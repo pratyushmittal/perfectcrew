@@ -218,6 +218,7 @@ def given_empty_unconfigured(ui_ctx: dict[str, Any]) -> None:
     save_config(Config(openrouter_api_key="", openai_api_key="", about=""))
 
 
+@given("employee replies are mocked")
 @given("a configured Perfect Crew office with mocked LLM auditions")
 def given_configured_mocked(ui_ctx: dict[str, Any]) -> None:
     save_config(

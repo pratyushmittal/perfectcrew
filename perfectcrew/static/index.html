@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/styles.css?v=local" />
   <script defer src="/static/markdown.umd.js"></script>
   <script defer src="/static/avatars.js"></script>
+  <script defer src="/static/chat.js?v=local"></script>
   <script defer src="/static/app.js?v=local"></script>
   <script defer src="/static/alpine.min.js"></script>
 </head>
@@ -641,11 +642,11 @@
                   </div>
                 </template>
                 <form class="chat-composer" @submit.prevent="sendChat()">
-                  <div class="draft-images" x-show="chatImages.length || readingImages">
-                    <template x-for="(image, i) in chatImages" :key="i">
+                  <div class="draft-images" x-show="chatDraft.images.length || readingImages">
+                    <template x-for="(image, i) in chatDraft.images" :key="i">
                       <div class="draft-image">
                         <img :src="image.url" :alt="image.name" :title="image.name" />
-                        <button type="button" :aria-label="'Remove ' + image.name" @click="chatImages.splice(i, 1)">
+                        <button type="button" :aria-label="'Remove ' + image.name" @click="chatDraft.images.splice(i, 1)">
                           <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg>
                         </button>
                       </div>
@@ -659,12 +660,12 @@
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"/></svg>
                   </button>
                   <textarea
-                    x-model="chatInput" rows="1"
+                    x-model="chatDraft.text" rows="1"
                     :disabled="isActiveBusy()"
                     :placeholder="'Message ' + activeEmployee.name + '…'"
                     @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); sendChat(); }"
                   ></textarea>
-                  <button type="submit" class="btn btn-primary" :disabled="isActiveBusy() || readingImages || (!chatInput.trim() && !chatImages.length)" aria-label="Send message">
+                  <button type="submit" class="btn btn-primary" :disabled="!canSendChat" aria-label="Send message">
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#send-horizontal"/></svg>
                   </button>
                 </form>

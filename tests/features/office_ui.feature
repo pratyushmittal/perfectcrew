@@ -89,10 +89,13 @@ Feature: Perfect Crew Web UI
 
   Scenario: Identifying the reminder behind a resumed reply
     Given a Perfect Crew office with active employees "Maya" and "Leo"
+    And employee replies are mocked
     And "Maya" resumed a scheduled reminder
     When I open the app in the browser
     And I open "Maya" from the scene stage
     Then I can expand the original reminder above the resumed reply
+    When I send the chat message "[Automated Schedule Check] What does this mean?"
+    Then the chat feed for "Maya" shows the reply "Maya reply: [Automated Schedule Check] What does this mean?"
     And there are no browser console or page errors
 
   Scenario: Restoring progress within a long reply and finding new messages after a reload
@@ -150,7 +153,7 @@ Feature: Perfect Crew Web UI
 
   Scenario: Dropping, pasting and picking images in employee chat
     Given a Perfect Crew office with active employees "Maya" and "Leo"
-    And a configured Perfect Crew office with mocked LLM auditions
+    And employee replies are mocked
     When I open the app in the browser
     And I open "Maya" from the scene stage
     And I drop two images and remove one

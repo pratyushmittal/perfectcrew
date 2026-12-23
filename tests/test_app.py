@@ -181,6 +181,7 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         # Metadata keys saved in history.json are stripped before replaying back to the LLM.
         for item in input:
             assert "timestamp" not in item
+            assert "from_chat" not in item
             assert "response_id" not in item
             assert "usage" not in item
         # Encrypted reasoning from Turn 1 stays intact across Day 1 and chat!
@@ -348,6 +349,10 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         )
         assert chat_resp.status_code == 200
         history = chat_resp.json()["history"]
+        assert any(
+            item.get("from_chat") and item["content"] == "Any updates?"
+            for item in history
+        )
         assert len(history) >= 6
         assert all(item.get("role") != "system" for item in history)
         assert all("timestamp" in item for item in history)
