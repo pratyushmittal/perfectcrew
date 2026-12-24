@@ -82,57 +82,173 @@ function formatAssistantHistoryText(text) {
   return stripped;
 }
 
-function historyToMessages(history) {
+const AUTOMATED_PROMPT_LABELS = {
+  "Automated Check-In": "Automated check-in",
+  "Scheduled Reminder": "Scheduled reminder",
+  "Automated Daily Blog Reminder": "Journal reminder",
+  "Automated Resume": "Resumed task",
+  "Automated Schedule Check": "Schedule request",
+};
+
+function describeAutomatedPrompt(text, explicitAutomated) {
+  const match = text.match(/^\[([^\]—]+?)(?: — [^\]]+)?\]\s*/);
+  if (match && Object.hasOwn(AUTOMATED_PROMPT_LABELS, match[1])) {
+    const preview = text
+      .slice(match[0].length)
+      .replace(/^You asked to be nudged now for:\s*/, "");
+    return { label: AUTOMATED_PROMPT_LABELS[match[1]], preview };
+  }
+  if (explicitAutomated) {
+    return { label: "Automated prompt", preview: text.split("\n")[0] || text };
+  }
+  return null;
+}
+
+function historyToMessages(history, employeeId) {
   const messages = [];
+  let activity = [];
+  let inScheduleCheck = false;
+
   for (let i = 0; i < (history || []).length; i++) {
     const item = history[i];
     if (!item || typeof item !== "object") continue;
     const role = item.role;
     const type = item.type;
+    const id = `m-${i}`;
     const timestamp = item.timestamp || "";
-    if (role === "system") {
-      const text = extractHistoryText(item.content);
-      if (text) messages.push({ id: `m-${i}`, role: "system", content: text, timestamp });
-    } else if (role === "user") {
-      const text = extractHistoryText(item.content);
-      if (HIDDEN_USER_PREFIXES.some((p) => text.startsWith(p))) continue;
-      if (text) messages.push({ id: `m-${i}`, role: "user", content: text, timestamp });
-    } else if (role === "assistant" || type === "message") {
-      const text = formatAssistantHistoryText(extractHistoryText(item.content));
-      if (text) messages.push({ id: `m-${i}`, role: "assistant", content: text, timestamp });
-    } else if (type === "function_call") {
+
+    if (type === "function_call") {
       const name = item.name || "tool";
       const args = item.arguments || "{}";
       let summary = name;
       try {
         const parsed = JSON.parse(args);
-        if (parsed && typeof parsed.intent === "string" && parsed.intent.trim()) {
+        if (typeof parsed?.intent === "string" && parsed.intent.trim()) {
           summary = `${name} — ${parsed.intent.trim()}`;
         }
       } catch (_) {}
+      activity.push({ id, summary, content: args });
+      continue;
+    }
+
+    if (role !== "user" && role !== "assistant" && role !== "system" && type !== "message") {
+      continue;
+    }
+
+    const text = extractHistoryText(item.content);
+    const images =
+      role === "user" && Array.isArray(item.content) && employeeId
+        ? item.content
+            .filter(
+              (p) =>
+                p?.type === "input_image" &&
+                typeof p.image_url === "string" &&
+                p.image_url.startsWith("chat-images/")
+            )
+            .map((p) => `/api/employees/${employeeId}/files/${p.image_url}`)
+        : [];
+    if (!text && !images.length) continue;
+
+    const isAssistant = role !== "user" && role !== "system";
+    // New items explicitly carry `is_automated`; legacy items fall back to bracketed headers.
+    const isAutomatedUser =
+      role === "user" &&
+      (item.is_automated === true || (item.is_automated !== false && !images.length));
+    const content = isAssistant ? formatAssistantHistoryText(text) : text;
+
+    if (!isAssistant) {
+      if (isAutomatedUser && HIDDEN_USER_PREFIXES.some((p) => text.startsWith(p))) continue;
+      inScheduleCheck =
+        isAutomatedUser && messages.length > 0 && text.startsWith("[Automated Schedule Check");
+    }
+
+    // Fold intermediate progress commentary and schedule bookkeeping into Activity.
+    if (item.phase === "commentary") {
+      activity.push({ id, summary: "Progress update", content });
+      continue;
+    }
+    if (inScheduleCheck) {
+      activity.push({
+        id,
+        summary: isAssistant ? "Next check-in" : "Schedule request",
+        content,
+      });
+      if (isAssistant) inScheduleCheck = false;
+      continue;
+    }
+
+    if (!isAssistant && messages.length && activity.length) {
+      messages.at(-1).activity.push(...activity);
+      activity = [];
+    }
+
+    const prev = messages.at(-1);
+    if (isAutomatedUser && content.startsWith("[Automated Resume]") && prev?.role === "user") {
+      prev.resumed = true;
+      activity.push({ id, summary: "Resumed task", content });
+      continue;
+    }
+
+    messages.push({
+      id,
+      role: isAssistant ? "assistant" : role,
+      content,
+      timestamp,
+      images,
+      prompt: isAutomatedUser ? describeAutomatedPrompt(content, item.is_automated === true) : null,
+      activity,
+    });
+    activity = [];
+  }
+
+  if (activity.length) {
+    if (messages.length) {
+      messages.at(-1).activity.push(...activity);
+    } else {
       messages.push({
-        id: `m-${i}`,
-        role: "tool",
-        tool_name: summary,
-        content: `Tool call: ${name}\n\n${args}`,
-        timestamp,
+        id: "activity",
+        role: "system",
+        content: "Work in progress",
+        timestamp: "",
+        images: [],
+        prompt: null,
+        activity,
       });
     }
   }
   return messages;
 }
 
+async function readImageFile(file) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    throw new Error("Choose a PNG, JPEG, WebP, or GIF image.");
+  }
+  const url = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    reader.readAsDataURL(file);
+  });
+  const img = new Image();
+  img.src = url;
+  await img.decode().catch(() => {
+    throw new Error(`Could not open ${file.name} as an image.`);
+  });
+  return { url, name: file.name || "image", size: file.size };
+}
+
 const markdownReady = window.markdown.ready();
 
 function parseMarkdown(text) {
   let src = String(text || "");
+  if (!src.trim()) return "";
   if (src.includes("|")) {
     // md4c requires a blank line before a pipe table that directly follows a paragraph.
     src = src.replace(/(^[^|\n]+)\n([ \t]*\|)/gm, "$1\n\n$2");
   }
   const { ParseFlags } = window.markdown;
-  return window.markdown
-    .parse(src, {
+  return (
+    window.markdown.parse(src, {
       disableHeadlineAnchors: true,
       allowJSURIs: false,
       parseFlags:
@@ -142,8 +258,8 @@ function parseMarkdown(text) {
         ParseFlags.TABLES |
         ParseFlags.STRIKETHROUGH |
         ParseFlags.TASK_LISTS,
-    })
-    .replace(/&lt;br\s*\/?&gt;/gi, "<br>");
+    }) || ""
+  ).replace(/&lt;br\s*\/?&gt;/gi, "<br>");
 }
 
 function enhanceRenderedMarkdown(el, employeeId) {
@@ -242,6 +358,7 @@ const ADD_DEFAULTS = {
 };
 
 function perfectCrewApp() {
+  let openEmployeeSeq = 0;
   const savedScene = localStorage.getItem("perfectcrew.scene");
   const initialScene = SCENES.some((s) => s.id === savedScene) ? savedScene : "loft";
   const savedLayout = localStorage.getItem("perfectcrew.layout") === "roster" ? "roster" : "scene";
@@ -252,9 +369,9 @@ function perfectCrewApp() {
     sceneId: initialScene,
     rosterQuery: "",
     rosterStatus: "",
-    detailTab: "blog", // blog | chat
+    detailTab: "chat", // chat | blog
 
-    busy: {}, // per-action in-flight flags (e.g. "audition", "chat:<id>", "mcp:<id>")
+    busy: {}, // per-action in-flight flags (e.g. "audition", "chat:<id>", "checkin:<id>", "images:<id>")
     error: "",
     notice: "",
 
@@ -268,9 +385,14 @@ function perfectCrewApp() {
     activeEmployee: null,
     activeBlogEntries: [],
     activeMessages: [],
+    historyUpdateTime: null,
     adding: "", // "" | "mcp" | "browser" | "dir"
     draft: {},
-    chatInput: "",
+    chatDrafts: {}, // { [empId]: { text: "", images: [] } }
+    draggingImages: false,
+    unreadIndex: null,
+    chatAtBottom: true,
+    hasNewBelow: false,
 
     async init() {
       await Promise.all([this.loadConfig(), this.loadEmployees()]);
@@ -287,7 +409,26 @@ function perfectCrewApp() {
 
     isActiveBusy() {
       const emp = this.activeEmployee;
-      return Boolean(emp && (emp.status === "working" || this.isBusy(`chat:${emp.id}`)));
+      return Boolean(
+        emp &&
+          (emp.status === "working" ||
+            this.isBusy(`chat:${emp.id}`) ||
+            this.isBusy(`checkin:${emp.id}`))
+      );
+    },
+
+    activeChatDraft() {
+      const id = this.activeEmployee?.id;
+      if (!id) return { text: "", images: [] };
+      if (!this.chatDrafts[id]) this.chatDrafts[id] = { text: "", images: [] };
+      return this.chatDrafts[id];
+    },
+
+    canSendChat() {
+      const empId = this.activeEmployee?.id;
+      if (!empId || this.isActiveBusy() || this.isBusy(`images:${empId}`)) return false;
+      const d = this.activeChatDraft();
+      return Boolean(d.text.trim() || d.images.length);
     },
 
     async runBusy(key, fn) {
@@ -438,21 +579,35 @@ function perfectCrewApp() {
       const polledId = this.activeEmployee?.id;
       if (this.view === "employee" && polledId && !this.isBusy(`chat:${polledId}`)) {
         try {
-          const data = await this.api(`/api/employees/${polledId}`);
+          const query =
+            this.historyUpdateTime !== null
+              ? `?history_update_time=${this.historyUpdateTime}`
+              : "";
+          const data = await this.api(`/api/employees/${polledId}${query}`);
           if (
             this.view === "employee" &&
             this.activeEmployee?.id === polledId &&
             !this.isBusy(`chat:${polledId}`)
           ) {
+            const prevCount = this.activeMessages.length;
             this.activeEmployee = data.employee;
             this.activeBlogEntries = data.blog_entries || [];
-            this.activeMessages = historyToMessages(data.history || []);
+            if (Array.isArray(data.history)) {
+              this.historyUpdateTime = data.history_update_time ?? null;
+              this.activeMessages = historyToMessages(data.history, polledId);
+              if (this.detailTab === "chat" && this.activeMessages.length !== prevCount) {
+                this.syncChatPosition({ prevCount });
+              }
+            }
           }
         } catch (_) {}
       }
     },
 
     goOffice() {
+      if (this.view === "employee" && this.detailTab === "chat") {
+        this.onChatScroll();
+      }
       this.error = "";
       this.notice = "";
       this.adding = "";
@@ -508,23 +663,76 @@ function perfectCrewApp() {
     },
 
     async openEmployee(emp) {
+      const seq = ++openEmployeeSeq;
       this.error = "";
       this.notice = "";
       this.adding = "";
+      this.draggingImages = false;
       try {
         const data = await this.api(`/api/employees/${emp.id}`);
+        if (seq !== openEmployeeSeq) return;
         this.activeEmployee = data.employee;
         this.activeBlogEntries = data.blog_entries || [];
-        this.activeMessages = historyToMessages(data.history || []);
-        this.chatInput = "";
+        this.historyUpdateTime = data.history_update_time ?? null;
+        this.activeMessages = historyToMessages(data.history || [], data.employee.id);
+        this.unreadIndex = null;
+        this.chatAtBottom = true;
+        this.hasNewBelow = false;
         if (this.activeEmployee.status === "onboarding") {
           this.view = "permissions";
         } else {
-          this.detailTab = "blog";
+          this.detailTab = "chat";
           this.view = "employee";
+          this.syncChatPosition({ opening: true });
         }
       } catch (err) {
-        this.error = err.message;
+        if (seq === openEmployeeSeq) this.error = err.message;
+      }
+    },
+
+    switchDetailTab(tab) {
+      if (this.detailTab === tab) return;
+      this.detailTab = tab;
+      if (tab === "chat") {
+        this.syncChatPosition({ opening: true });
+      }
+    },
+
+    handleEscape(event) {
+      if (event.defaultPrevented) return;
+      if (document.querySelector("dialog[open]")) return;
+
+      const active = document.activeElement;
+      if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+        event.preventDefault();
+        active.blur();
+        return;
+      }
+
+      const openDetails = active?.closest?.("details[open]");
+      if (openDetails) {
+        event.preventDefault();
+        openDetails.open = false;
+        openDetails.querySelector("summary")?.focus();
+        return;
+      }
+
+      if (this.view === "employee") {
+        event.preventDefault();
+        this.goOffice();
+      } else if (this.view === "permissions" && !this.isBusy("day1")) {
+        event.preventDefault();
+        if (this.activeEmployee?.status === "onboarding") {
+          this.goOffice();
+        } else if (this.activeEmployee) {
+          this.openEmployee(this.activeEmployee);
+        }
+      } else if (this.view === "candidates" && !this.isAnyBusy("hire:")) {
+        event.preventDefault();
+        this.view = "hire";
+      } else if (this.view === "hire" && !this.isBusy("audition")) {
+        event.preventDefault();
+        this.goOffice();
       }
     },
 
@@ -716,61 +924,96 @@ function perfectCrewApp() {
       });
     },
 
-    async sendChat() {
-      const text = this.chatInput.trim();
+    async attachImages(fileList) {
       const empId = this.activeEmployee?.id;
-      if (!text || !empId || this.isActiveBusy()) return;
-      this.chatInput = "";
+      const files = Array.from(fileList || []);
+      if (!empId || !files.length || this.isActiveBusy() || this.isBusy(`images:${empId}`)) return;
+
+      const limits = this.config?.chat_images || { count: 4, bytes: 10 * 1024 * 1024 };
+      const draft = this.activeChatDraft();
+      if (draft.images.length + files.length > limits.count) {
+        this.error = `Attach up to ${limits.count} images per message.`;
+        return;
+      }
+      const totalBytes = [...draft.images, ...files].reduce((sum, f) => sum + (f.size || 0), 0);
+      if (totalBytes > limits.bytes) {
+        this.error = `Images must total ${Math.round(limits.bytes / 1024 / 1024)} MB or less.`;
+        return;
+      }
+      await this.runBusy(`images:${empId}`, async () => {
+        const loaded = await Promise.all(files.map(readImageFile));
+        draft.images.push(...loaded);
+      });
+    },
+
+    openImageViewer(src) {
+      if (!this.$refs.imageViewer || !this.$refs.fullImage) return;
+      this.$refs.fullImage.src = src;
+      this.$refs.imageViewer.showModal();
+    },
+
+    async sendChat() {
+      if (!this.canSendChat()) return;
+      const empId = this.activeEmployee.id;
+      const prevDraft = this.activeChatDraft();
+      const text = prevDraft.text.trim();
+      const imageUrls = prevDraft.images.map((img) => img.url);
+      this.chatDrafts[empId] = { text: "", images: [] };
+      this.unreadIndex = null;
       this.activeMessages.push({
-        id: "tmp_" + Date.now(),
+        id: "pending_" + Date.now(),
+        pending: true,
         role: "user",
         content: text,
+        images: imageUrls,
+        prompt: null,
+        activity: [],
         timestamp: new Date().toISOString(),
       });
-      this.$nextTick(() => this.scrollChatBottom());
+      this.syncChatPosition();
+
       await this.runBusy(`chat:${empId}`, async () => {
-        const data = await this.api(`/api/employees/${empId}/chat`, {
-          method: "POST",
-          body: JSON.stringify({ message: text }),
-        });
+        let data;
+        try {
+          data = await this.api(`/api/employees/${empId}/chat`, {
+            method: "POST",
+            body: JSON.stringify({ message: text, images: imageUrls }),
+          });
+        } catch (err) {
+          this.chatDrafts[empId] = prevDraft;
+          if (this.activeEmployee?.id === empId && this.activeMessages.at(-1)?.pending) {
+            this.activeMessages.pop();
+          }
+          throw err;
+        }
         if (this.activeEmployee?.id === empId) {
           this.activeEmployee = data.employee;
           this.activeBlogEntries = data.blog_entries || this.activeBlogEntries;
-          this.activeMessages = historyToMessages(data.history || []);
-          this.$nextTick(() => this.scrollChatBottom());
+          if (Array.isArray(data.history)) {
+            this.historyUpdateTime = data.history_update_time ?? null;
+            this.activeMessages = historyToMessages(data.history, empId);
+          }
+          this.unreadIndex = null;
+          this.syncChatPosition();
         }
         await this.loadEmployees();
       });
     },
 
     async triggerManualCheckin() {
-      if (!this.activeEmployee) return;
-      this.error = "";
-      try {
-        const data = await this.api(`/api/employees/${this.activeEmployee.id}/checkin`, {
+      const empId = this.activeEmployee?.id;
+      if (!empId || this.isActiveBusy()) return;
+      this.notice = "";
+      await this.runBusy(`checkin:${empId}`, async () => {
+        const data = await this.api(`/api/employees/${empId}/checkin`, {
           method: "POST",
         });
-        this.activeEmployee = data.employee;
-        this.notice = `${this.activeEmployee.name} is running a fresh check-in...`;
-      } catch (err) {
-        this.error = err.message;
-      }
-    },
-
-    async saveSchedule() {
-      if (!this.activeEmployee) return;
-      try {
-        const data = await this.api(`/api/employees/${this.activeEmployee.id}/schedule`, {
-          method: "PATCH",
-          body: JSON.stringify({
-            schedule_enabled: Boolean(this.activeEmployee.schedule_enabled),
-          }),
-        });
-        this.activeEmployee = data.employee;
-        this.notice = "Schedule updated.";
-      } catch (err) {
-        this.error = err.message;
-      }
+        if (this.activeEmployee?.id === empId) {
+          this.activeEmployee = data.employee;
+        }
+        this.notice = `${data.employee.name} is running a fresh check-in…`;
+        await this.loadEmployees();
+      });
     },
 
     async dismissAttention() {
@@ -781,7 +1024,9 @@ function perfectCrewApp() {
           `/api/employees/${this.activeEmployee.id}/attention`,
           { method: "DELETE" }
         );
-        this.activeEmployee = data.employee;
+        if (this.activeEmployee?.id === data.employee.id) {
+          this.activeEmployee = data.employee;
+        }
         await this.loadEmployees();
       } catch (err) {
         this.error = err.message;
@@ -789,19 +1034,104 @@ function perfectCrewApp() {
     },
 
     async removeActiveEmployee() {
-      if (!this.activeEmployee) return;
+      if (!this.activeEmployee || this.isActiveBusy()) return;
+      const id = this.activeEmployee.id;
       try {
-        await this.api(`/api/employees/${this.activeEmployee.id}`, { method: "DELETE" });
+        await this.api(`/api/employees/${id}`, { method: "DELETE" });
+        localStorage.removeItem("perfectcrew.chatRead." + id);
+        delete this.chatDrafts[id];
         this.activeEmployee = null;
+        this.activeMessages = [];
+        this.activeBlogEntries = [];
         this.goOffice();
       } catch (err) {
         this.error = err.message;
       }
     },
 
-    scrollChatBottom() {
-      const el = document.getElementById("chat-feed");
-      if (el) el.scrollTop = el.scrollHeight;
+    getSavedReadCount(empId) {
+      const raw = localStorage.getItem("perfectcrew.chatRead." + empId);
+      const parsed = raw === null ? null : Number(raw);
+      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+    },
+
+    saveReadCount(empId, count) {
+      if (!empId || !Number.isSafeInteger(count) || count < 0) return;
+      localStorage.setItem("perfectcrew.chatRead." + empId, String(count));
+    },
+
+    async syncChatPosition({ opening = false, prevCount = 0 } = {}) {
+      const empId = this.activeEmployee?.id;
+      if (!empId) return;
+      const count = this.activeMessages.length;
+      const hasPending = Boolean(this.activeMessages.at(-1)?.pending);
+
+      if (opening && count && !hasPending) {
+        const saved = this.getSavedReadCount(empId);
+        if (saved !== null && saved > 0 && saved < count) {
+          this.unreadIndex = saved;
+        } else {
+          this.unreadIndex = null;
+          this.saveReadCount(empId, count);
+        }
+      }
+
+      await markdownReady;
+      await this.$nextTick();
+      await new Promise((r) => requestAnimationFrame(r));
+      const feed = this.$refs.chatFeed;
+      if (!feed || this.activeEmployee?.id !== empId || this.detailTab !== "chat") return;
+
+      if (!count || hasPending) {
+        feed.scrollTop = feed.scrollHeight;
+        this.chatAtBottom = true;
+        this.hasNewBelow = false;
+        return;
+      }
+
+      if (opening) {
+        if (this.unreadIndex !== null) {
+          // WhatsApp-style: open right at the first unread message.
+          const divider = feed.querySelector(".unread-divider");
+          if (divider) {
+            feed.scrollTop = Math.max(0, divider.offsetTop - 16);
+          }
+          this.onChatScroll();
+          return;
+        }
+        this.jumpToLatest();
+        return;
+      }
+
+      if (this.chatAtBottom) {
+        this.jumpToLatest();
+      } else if (count > prevCount) {
+        if (this.unreadIndex === null) this.unreadIndex = prevCount;
+        this.hasNewBelow = true;
+      }
+    },
+
+    onChatScroll() {
+      const feed = this.$refs.chatFeed;
+      const empId = this.activeEmployee?.id;
+      if (!feed || !empId) return;
+      const atBottom = feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 24;
+      this.chatAtBottom = atBottom;
+      if (atBottom && !this.activeMessages.at(-1)?.pending) {
+        this.hasNewBelow = false;
+        this.saveReadCount(empId, this.activeMessages.length);
+      }
+    },
+
+    jumpToLatest() {
+      const feed = this.$refs.chatFeed;
+      const empId = this.activeEmployee?.id;
+      if (feed) feed.scrollTop = feed.scrollHeight;
+      this.chatAtBottom = true;
+      this.hasNewBelow = false;
+      if (empId && !this.activeMessages.at(-1)?.pending) {
+        this.saveReadCount(empId, this.activeMessages.length);
+      }
     },
 
     closeOnBackdrop(event) {

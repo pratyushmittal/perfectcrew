@@ -1374,3 +1374,125 @@ def test_has_unfinished_turn_detects_commentary_phase(isolated_env: Path) -> Non
         ],
     )
     assert work.has_unfinished_turn(emp) is False
+
+
+@pytest.mark.asyncio
+async def test_chat_images_and_history_update_time(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import base64
+    from datetime import UTC, datetime, timedelta
+
+    from perfectcrew.core import chat_images
+
+    emp = Employee(
+        id="img-emp",
+        name="Maya",
+        role_title="Designer",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        status="active",
+    )
+    hr.save_employee(emp)
+
+    # Minimal valid 1x1 PNG
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    png_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+    captured_inputs: list[Any] = []
+
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        captured_inputs.append(json.loads(json.dumps(list(input))))
+        reply = "Looks clean!"
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield SimpleNamespace(id="resp_img", output_text=reply), 0.001
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+    with TestClient(server.app) as client:
+        # 1. Validation: bad MIME / bad magic bytes / >4 images rejected
+        bad = client.post(
+            f"/api/employees/{emp.id}/chat",
+            json={"message": "", "images": ["data:image/png;base64,bm90YXBuZw=="]},
+        )
+        assert bad.status_code == 400
+        too_many = client.post(
+            f"/api/employees/{emp.id}/chat",
+            json={"message": "", "images": [png_url] * (chat_images.MAX_IMAGES + 1)},
+        )
+        assert too_many.status_code == 400
+
+        # 2. Valid image + caption saved under workspace/chat-images/ and expanded for LLM
+        ok = client.post(
+            f"/api/employees/{emp.id}/chat",
+            json={"message": "Check this screenshot", "images": [png_url]},
+        )
+        assert ok.status_code == 200
+        body = ok.json()
+        updated_at = body["history_update_time"]
+        assert updated_at > 0
+        user_item = next(it for it in body["history"] if it.get("role") == "user")
+        assert user_item["is_automated"] is False
+        img_part = next(
+            p for p in user_item["content"] if p.get("type") == "input_image"
+        )
+        rel_path = img_part["image_url"]
+        assert rel_path.startswith("chat-images/")
+        assert (emp.workspace_path / rel_path).is_file()
+
+        # The LLM received base64 data URL (not raw path) and no `is_automated` metadata
+        sent_user = captured_inputs[-1][0]
+        assert "is_automated" not in sent_user
+        assert sent_user["content"][1]["image_url"].startswith("data:image/png;base64,")
+
+        # 3. Saved image is servable via `/files/{rel_path}`
+        img_resp = client.get(f"/api/employees/{emp.id}/files/{rel_path}")
+        assert img_resp.status_code == 200
+        assert img_resp.content == png_bytes
+
+        # 4. history_update_time skips history payload when unchanged
+        unchanged = client.get(
+            f"/api/employees/{emp.id}", params={"history_update_time": updated_at}
+        ).json()
+        assert unchanged["history_update_time"] == updated_at
+        assert "history" not in unchanged
+
+        # 5. Stale (>1h) chat image collapses to a `load_image` hint for the LLM
+        raw_hist: list[dict[str, Any]] = json.loads(
+            (emp.dir_path / "history.json").read_text(encoding="utf-8")
+        )
+        raw_hist[0]["timestamp"] = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        optimized = work._optimize_llm_input(raw_hist, emp)
+        assert optimized[0]["content"][1]["type"] == "input_text"
+        assert rel_path in optimized[0]["content"][1]["text"]
+
+        # 6. Deleting while busy returns 409
+        server._active_bg_turns.add(emp.id)
+        try:
+            busy_del = client.delete(f"/api/employees/{emp.id}")
+            assert busy_del.status_code == 409
+        finally:
+            server._active_bg_turns.discard(emp.id)

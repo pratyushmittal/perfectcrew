@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -16,23 +17,27 @@ from callable_ai import get_structured_response as _callable_get_structured_resp
 from openai.types.responses import ParsedResponse, Response, ResponseInputParam
 from pydantic import BaseModel
 
-from perfectcrew.core import ai_models, hr, tools
+from perfectcrew.core import ai_models, chat_images, hr, tools
 from perfectcrew.core.hr import Employee
 from perfectcrew.core.utils import atomic_write_text, utc_now_iso
 
 __all__ = [
     "get_history",
+    "get_history_update_time",
     "get_response",
     "has_unfinished_turn",
     "is_working",
     "save_history",
 ]
 
-# Metadata keys saved in `history.json` for auditing/debugging, stripped before replaying back to the LLM:
+# Metadata keys saved in `history.json` for UI/auditing/debugging, stripped before replaying back to the LLM:
+# - `is_automated`: stamped on `role: "user"` items so the UI can distinguish system-generated
+#   nudges/prompts from human chat messages.
 # - `timestamp`: stamped by `_serialize_item` the first time each history item is saved.
 # - `response_id`, `usage`: stamped by `get_response` onto the final assistant item from the API `Response`.
 # - `parsed_arguments` (and `parsed` inside `content` parts): attached client-side by `client.responses.parse(...)`.
 _STRIPPED_RESPONSE_KEYS = {
+    "is_automated",
     "parsed_arguments",
     "response_id",
     "timestamp",
@@ -135,22 +140,44 @@ def _is_stale_item(item: dict[str, Any], cutoff: datetime) -> bool:
     return ts.astimezone(UTC) < cutoff
 
 
-def _optimize_llm_input(items: list[dict[str, Any]]) -> list[Any]:
-    """Strip persisted metadata, and trim stale (>1h) images and oversized tool outputs."""
+def _optimize_llm_input(
+    items: list[dict[str, Any]], employee: Employee | None = None
+) -> list[Any]:
+    """Strip persisted metadata, expand chat images, and trim stale (>1h) images/tool outputs."""
     cutoff = datetime.now(UTC) - _MAX_REPLAY_ITEM_AGE
     prepared: list[Any] = []
     for item in items:
         cleaned = _strip_for_llm(item)
-        if (
-            isinstance(cleaned, dict)
-            and cleaned.get("type") == "function_call_output"
-            and _is_stale_item(item, cutoff)
-        ):
-            output = cleaned.get("output")
-            if _has_input_image(output):
-                cleaned["output"] = _OMITTED_IMAGE_PLACEHOLDER
-            elif isinstance(output, str):
-                cleaned["output"] = _clip_replay_output(output)
+        if isinstance(cleaned, dict):
+            stale = _is_stale_item(item, cutoff)
+            if (
+                employee is not None
+                and cleaned.get("role") == "user"
+                and _has_input_image(cleaned.get("content"))
+            ):
+                # User chat attachments are stored in `history.json` as workspace-relative
+                # paths (`chat-images/...`) so the history file stays small. Expand them into
+                # base64 data URLs while recent (<1h), or replace with a `load_image` hint
+                # once stale so older screenshots don't bloat later cold requests.
+                cleaned["content"] = [
+                    chat_images.resolve_model_image(
+                        employee, part["image_url"], stale=stale
+                    )
+                    if isinstance(part, dict)
+                    and part.get("type") == "input_image"
+                    and isinstance(part.get("image_url"), str)
+                    and part["image_url"].startswith("chat-images/")
+                    else part
+                    for part in cleaned["content"]
+                ]
+            elif cleaned.get("type") == "function_call_output" and stale:
+                # For tool results older than 1h (past prompt-cache TTL), drop base64 images
+                # from `load_image` and clip very large text outputs to keep context lean.
+                output = cleaned.get("output")
+                if _has_input_image(output):
+                    cleaned["output"] = _OMITTED_IMAGE_PLACEHOLDER
+                elif isinstance(output, str):
+                    cleaned["output"] = _clip_replay_output(output)
         prepared.append(cleaned)
     return prepared
 
@@ -168,13 +195,21 @@ def _stamp_response_metadata(
         item["usage"] = usage
 
 
-def get_history(employee: Employee) -> ResponseInputParam:
+def get_history_update_time(employee: Employee) -> int:
+    """Return `history.json`'s last-modified time in epoch microseconds (or 0 if missing)."""
+    try:
+        return _history_path(employee).stat().st_mtime_ns // 1_000
+    except FileNotFoundError:
+        return 0
+
+
+def get_history(employee: Employee) -> list[dict[str, Any]]:
     path = _history_path(employee)
     if not path.exists():
         return []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return cast(ResponseInputParam, raw) if isinstance(raw, list) else []
+        return raw if isinstance(raw, list) else []
     except Exception:
         return []
 
@@ -221,7 +256,7 @@ def _close_dangling_tool_calls(
     return fixed
 
 
-def save_history(employee: Employee, history: ResponseInputParam) -> None:
+def save_history(employee: Employee, history: Sequence[Mapping[str, Any]]) -> None:
     _write_history(employee, [_serialize_item(item) for item in history])
 
 
@@ -285,7 +320,7 @@ def _build_employee_tools(employee: Employee) -> list[Tool]:
 
 async def get_response[T: BaseModel](
     employee: Employee,
-    history: ResponseInputParam,
+    history: Sequence[Mapping[str, Any]],
     *,
     text_format: type[T] | None = None,
     # Set False for bookkeeping turns (e.g. `ask_next_checkin`) so they don't bump
@@ -316,7 +351,7 @@ async def get_response[T: BaseModel](
             instructions = employee.instructions or None
             live_input = cast(
                 ResponseInputParam,
-                _optimize_llm_input(base_history),
+                _optimize_llm_input(base_history, employee),
             )
 
             async with get_client(ai_model) as client:

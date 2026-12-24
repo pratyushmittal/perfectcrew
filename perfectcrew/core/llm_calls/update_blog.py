@@ -54,5 +54,7 @@ def _build_blog_prompt(employee: Employee) -> str:
 
 async def run_update_blog(employee: Employee) -> tuple[Response, float]:
     history = work.get_history(employee)
-    history.append({"role": "user", "content": _build_blog_prompt(employee)})
+    history.append(
+        {"role": "user", "content": _build_blog_prompt(employee), "is_automated": True}
+    )
     return await work.get_response(employee, history)

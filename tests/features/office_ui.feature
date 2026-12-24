@@ -71,3 +71,30 @@ Feature: Perfect Crew Web UI
     When the slow chat for "Maya" finishes
     Then I am still viewing "Leo" with reply "Leo reply: Quick hello"
     And there are no browser console or page errors
+
+  Scenario: Sending images in chat, opening lightbox, and closing with Escape
+    Given a Perfect Crew office with active employees "Maya" and "Leo" and mocked replies
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    Then the employee page opens in Chat with check-ins in the right sidebar
+    When I attach two images to "Maya"'s chat and remove the first
+    And I send the chat message "Check this screenshot"
+    Then the chat feed for "Maya" shows the reply "Maya reply: Check this screenshot [1 image]"
+    And clicking the sent image opens the lightbox and Escape closes it
+    And there are no browser console or page errors
+
+  Scenario: Opening chat at unread messages and using Escape to navigate back
+    Given a Perfect Crew office with active employees "Maya" and "Leo" and mocked replies
+    And "Maya" has an initial conversation
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    Then the chat has no unread divider
+    When I return to the crew with Escape
+    And "Maya" posts a new update while I am away
+    And I open "Maya" from the scene stage
+    Then I see the unread divider above "Maya"'s new update
+    When I jump to the latest message and return to the crew with Escape
+    And I open "Maya" from the scene stage
+    Then the chat has no unread divider
+    And Escape blurs the focused composer before leaving the employee page
+    And there are no browser console or page errors

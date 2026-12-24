@@ -44,5 +44,7 @@ def _build_day1_prompt(employee: Employee) -> str:
 
 async def run_day1(employee: Employee) -> tuple[Response, float]:
     history = work.get_history(employee)
-    history.append({"role": "user", "content": _build_day1_prompt(employee)})
+    history.append(
+        {"role": "user", "content": _build_day1_prompt(employee), "is_automated": True}
+    )
     return await work.get_response(employee, history)

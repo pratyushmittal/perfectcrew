@@ -33,7 +33,13 @@ async def run_checkin(employee: Employee) -> tuple[Response, float]:
     reason = employee.next_run_reason.strip()
     hr.save_next_run(employee, None, "")
     history = work.get_history(employee)
-    history.append({"role": "user", "content": _build_checkin_prompt(employee, reason)})
+    history.append(
+        {
+            "role": "user",
+            "content": _build_checkin_prompt(employee, reason),
+            "is_automated": True,
+        }
+    )
     response, spend = await work.get_response(employee, history)
 
     latest = hr.get_employee(employee.id)

@@ -153,7 +153,13 @@ async def _audition_candidate(
     try:
         resp, _ = await work.get_response(
             employee,
-            [{"role": "user", "content": _interview_user_prompt(brief, about)}],
+            [
+                {
+                    "role": "user",
+                    "content": _interview_user_prompt(brief, about),
+                    "is_automated": True,
+                }
+            ],
             text_format=CandidatePitch,
         )
         parsed = cast(ParsedResponse[CandidatePitch], resp).output_parsed

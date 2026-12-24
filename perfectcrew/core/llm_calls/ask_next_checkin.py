@@ -76,7 +76,7 @@ async def ask_next_checkin(employee: Employee) -> tuple[Response, float]:
         '{"next_checkin_minutes": <integer 15..10080>, "reason": <short string or null>}'
     )
     history = work.get_history(employee)
-    history.append({"role": "user", "content": prompt})
+    history.append({"role": "user", "content": prompt, "is_automated": True})
     response, spend = await work.get_response(employee, history, update_last_run=False)
     choice = _parse_next_checkin(getattr(response, "output_text", "") or "")
     next_iso = _resolve_next_run(choice.next_checkin_minutes, datetime.now(UTC))

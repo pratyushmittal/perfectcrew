@@ -163,7 +163,29 @@ def _install_mock_llms(
         instructions: str | None = None,
     ):
         emp = hr.get_employee(prompt_cache_key)
-        last_user = str(input[-1].get("content", ""))
+        raw_content = input[-1].get("content", "")
+        if isinstance(raw_content, list):
+            texts = [
+                str(p.get("text", ""))
+                for p in raw_content
+                if isinstance(p, dict) and p.get("type") == "input_text"
+            ]
+            img_count = sum(
+                1
+                for p in raw_content
+                if isinstance(p, dict)
+                and p.get("type") == "input_image"
+                and str(p.get("image_url", "")).startswith("data:image/")
+            )
+            joined = " ".join(t for t in texts if t).strip()
+            suffix = (
+                f"[{img_count} image{'s' if img_count != 1 else ''}]"
+                if img_count
+                else ""
+            )
+            last_user = f"{joined} {suffix}".strip()
+        else:
+            last_user = str(raw_content)
         if slow_gate is not None and emp.name == slow_employee_name:
             if slow_started is not None:
                 slow_started.set()
@@ -260,6 +282,45 @@ def given_two_employees_with_slow_chat(
         slow_employee_name=slow_name,
         slow_started=started,
         slow_finished=finished,
+    )
+
+
+@given(
+    parsers.parse(
+        'a Perfect Crew office with active employees "{first}" and "{second}" and mocked replies'
+    )
+)
+def given_two_employees_mocked(
+    ui_ctx: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    second: str,
+) -> None:
+    given_two_employees(ui_ctx, first, second)
+    _install_mock_llms(monkeypatch)
+
+
+@given(parsers.parse('"{name}" has an initial conversation'))
+def given_initial_conversation(name: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    work.save_history(
+        emp,
+        [
+            {"role": "user", "content": "Hello Maya"},
+            {
+                "id": "msg_init",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Initial update ready.",
+                        "annotations": [],
+                    }
+                ],
+            },
+        ],
     )
 
 
@@ -470,6 +531,70 @@ def when_switch_to_other_chat(ui_ctx: dict[str, Any], name: str) -> None:
     expect(page.locator(".chat-panel")).to_be_visible()
 
 
+@when(parsers.parse('I attach two images to "{name}"\'s chat and remove the first'))
+def when_attach_two_and_remove_first(ui_ctx: dict[str, Any], name: str) -> None:
+    import base64
+
+    page: Page = ui_ctx["page"]
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    page.locator('.chat-composer input[type="file"]').set_input_files(
+        [
+            {"name": "first.png", "mimeType": "image/png", "buffer": png_bytes},
+            {"name": "second.png", "mimeType": "image/png", "buffer": png_bytes},
+        ]
+    )
+    expect(page.locator(".draft-image")).to_have_count(2)
+    page.get_by_role("button", name="Remove first.png").click()
+    expect(page.locator(".draft-image")).to_have_count(1)
+
+
+@when("I return to the crew with Escape")
+def when_return_crew_escape(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage")).to_be_visible()
+
+
+@when(parsers.parse('"{name}" posts a new update while I am away'))
+def when_employee_posts_away(name: str) -> None:
+    emp = next(e for e in hr.get_employees() if e.name == name)
+    history = work.get_history(emp)
+    history.extend(
+        [
+            {
+                "role": "user",
+                "content": "[Automated Check-In — 2026-12-24T10:00:00+05:30]\nQuick pulse check.",
+            },
+            {
+                "id": "msg_away",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Fresh autonomous update while you were away.",
+                        "annotations": [],
+                    }
+                ],
+            },
+        ]
+    )
+    work.save_history(emp, history)
+
+
+@when("I jump to the latest message and return to the crew with Escape")
+def when_jump_latest_and_escape(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    jump = page.locator(".jump-latest")
+    if jump.is_visible():
+        jump.click()
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage")).to_be_visible()
+
+
 @when(parsers.parse('the slow chat for "{name}" finishes'))
 def when_slow_chat_finishes(ui_ctx: dict[str, Any], name: str) -> None:
     ui_ctx["slow_gate"].set()
@@ -626,6 +751,61 @@ def then_still_viewing(ui_ctx: dict[str, Any], name: str, reply: str) -> None:
     page: Page = ui_ctx["page"]
     expect(page.locator(".profile h1")).to_have_text(name)
     expect(page.locator(".msg-assistant", has_text=reply)).to_be_visible()
+
+
+@then("the employee page opens in Chat with check-ins in the right sidebar")
+def then_employee_layout_chat_and_sidebar(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".chat-panel")).to_be_visible()
+    expect(page.locator(".profile .run-times")).to_be_visible()
+    expect(page.locator(".profile .run-now")).to_be_visible()
+    expect(page.get_by_label("Automatic check-ins")).to_have_count(0)
+
+
+@then("clicking the sent image opens the lightbox and Escape closes it")
+def then_image_lightbox_escape(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    thumb = page.locator(".user-message .message-images button").first
+    expect(thumb).to_be_visible()
+    thumb.click()
+    viewer = page.locator("dialog.chat-image-viewer[open]")
+    expect(viewer).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(viewer).to_have_count(0)
+    # Employee detail page is still open (Escape only closed the dialog)
+    expect(page.locator(".detail")).to_be_visible()
+
+
+@then("the chat has no unread divider")
+def then_no_unread_divider(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".unread-divider")).to_have_count(0)
+
+
+@then(parsers.parse('I see the unread divider above "{name}"\'s new update'))
+def then_see_unread_divider(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".unread-divider")).to_be_visible()
+    expect(
+        page.locator(
+            ".msg-assistant", has_text="Fresh autonomous update while you were away."
+        )
+    ).to_be_visible()
+
+
+@then("Escape blurs the focused composer before leaving the employee page")
+def then_escape_blurs_composer_first(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    composer = page.locator(".chat-composer textarea")
+    composer.focus()
+    composer.fill("Unsent note")
+    page.keyboard.press("Escape")
+    # First Escape blurs the textarea while staying on the employee page
+    expect(page.locator(".detail")).to_be_visible()
+    expect(composer).not_to_be_focused()
+    # Second Escape returns to the crew stage
+    page.keyboard.press("Escape")
+    expect(page.locator(".stage")).to_be_visible()
 
 
 @then("there are no browser console or page errors")

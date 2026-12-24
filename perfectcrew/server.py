@@ -10,7 +10,7 @@ import subprocess
 import webbrowser
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from openai.types.responses import Response
 
-from perfectcrew.core import ai_models, avatars, hr, scheduler, work
+from perfectcrew.core import ai_models, avatars, chat_images, hr, scheduler, work
 from perfectcrew.core.browser import open_employee_browser
 from perfectcrew.core.config import load_config, redacted_config, save_config
 from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
@@ -50,7 +50,8 @@ class _HireSelectRequest:
 
 @dataclass
 class _ChatRequest:
-    message: str
+    message: str = ""
+    images: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -98,6 +99,14 @@ def _is_working(employee_id: str) -> bool:
     return work.is_working(employee_id) or employee_id in _active_bg_turns
 
 
+def _ensure_idle(employee: Employee) -> None:
+    if _is_working(employee.id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{employee.name} is already working on a task.",
+        )
+
+
 def _employee_payload(employee: Employee) -> dict[str, Any]:
     data = asdict(employee)
     if _is_working(employee.id):
@@ -124,18 +133,23 @@ def _start_background_turn(
     employee: Employee,
     runner: Callable[[], Awaitable[Any]],
 ) -> dict[str, Any]:
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
+    _ensure_idle(employee)
     _active_bg_turns.add(employee.id)
 
     async def _bg() -> None:
         try:
             await runner()
-        except Exception:
+        except Exception as exc:
             logger.warning("Background turn failed for %s", employee.id, exc_info=True)
+            # Record failures that occur before `work.get_response` handles them.
+            try:
+                latest = hr.get_employee(employee.id)
+                err = f"{type(exc).__name__}: {exc}"
+                if latest.last_error != err:
+                    latest.last_error = err
+                    hr.save_employee(latest)
+            except (ValueError, OSError):
+                pass
         finally:
             _active_bg_turns.discard(employee.id)
 
@@ -177,7 +191,11 @@ async def _lifespan(_app: FastAPI):
                         emp,
                         [
                             *work.get_history(emp),
-                            {"role": "user", "content": _RESUME_PROMPT},
+                            {
+                                "role": "user",
+                                "content": _RESUME_PROMPT,
+                                "is_automated": True,
+                            },
                         ],
                     ),
                 )
@@ -203,6 +221,10 @@ def _config_payload() -> dict[str, Any]:
     return {
         **redacted_config(),
         "models": [m.name for m in ai_models.AUDITION_MODELS],
+        "chat_images": {
+            "count": chat_images.MAX_IMAGES,
+            "bytes": chat_images.MAX_BYTES,
+        },
     }
 
 
@@ -259,13 +281,28 @@ async def api_hire_select(payload: _HireSelectRequest) -> dict[str, Any]:
     return {"employee": _employee_payload(emp)}
 
 
+def _history_payload(
+    employee: Employee, known_update_time: int | None = None
+) -> dict[str, Any]:
+    """Return `history_update_time`, omitting `history` when unchanged since `known_update_time`."""
+    update_time = work.get_history_update_time(employee)
+    if known_update_time is not None and update_time == known_update_time:
+        return {"history_update_time": update_time}
+    return {
+        "history_update_time": update_time,
+        "history": work.get_history(employee),
+    }
+
+
 @app.get("/api/employees/{employee_id}")
-async def get_employee_detail(employee_id: str) -> dict[str, Any]:
+async def get_employee_detail(
+    employee_id: str, history_update_time: int | None = None
+) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     return {
         "employee": _employee_payload(employee),
         "blog_entries": hr.get_blog_entries(employee),
-        "history": work.get_history(employee),
+        **_history_payload(employee, history_update_time),
         "workspace_path": str(employee.workspace_path),
     }
 
@@ -292,6 +329,7 @@ async def api_employee_ssh_key(employee_id: str) -> dict[str, str]:
 
 @app.delete("/api/employees/{employee_id}")
 async def delete_employee(employee_id: str) -> dict[str, bool]:
+    _ensure_idle(_require_employee(employee_id))
     if not hr.delete_employee(employee_id):
         raise HTTPException(status_code=404, detail="Employee not found")
     return {"deleted": True}
@@ -426,25 +464,44 @@ async def api_start_day1(employee_id: str, sync: bool = False) -> dict[str, Any]
 @app.post("/api/employees/{employee_id}/chat")
 async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
     employee = _require_employee(employee_id)
-    if _is_working(employee.id):
-        raise HTTPException(
-            status_code=409,
-            detail=f"{employee.name} is already working on a task.",
-        )
-    if not payload.message.strip():
+    _ensure_idle(employee)
+    if not payload.message.strip() and not payload.images:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    content: Any = payload.message
+    if payload.images:
+        try:
+            decoded = await asyncio.to_thread(chat_images.decode_images, payload.images)
+            employee = _require_employee(employee_id)
+            _ensure_idle(employee)
+            saved_paths = chat_images.save_images(employee, decoded)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500, detail="Could not save attached images."
+            ) from exc
+        parts: list[dict[str, Any]] = []
+        if payload.message.strip():
+            parts.append({"type": "input_text", "text": payload.message})
+        for rel_path in saved_paths:
+            parts.append(
+                {"type": "input_image", "image_url": rel_path, "detail": "auto"}
+            )
+        content = parts
+
     if employee.attention_note:
         employee.attention_note = ""
         hr.save_employee(employee)
     history = work.get_history(employee)
-    history.append({"role": "user", "content": payload.message})
+    history.append({"role": "user", "content": content, "is_automated": False})
     try:
         response, cost = await work.get_response(employee, history)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {
         **_turn_payload(employee, response, cost),
-        "history": work.get_history(employee),
+        **_history_payload(employee),
     }
 
 

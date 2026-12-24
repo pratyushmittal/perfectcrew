@@ -1,6 +1,7 @@
-import AppKit      // macOS desktop UI framework (NSApplication, NSWindow, NSMenu, NSOpenPanel)
-import Foundation  // Core utilities (Process, URL, FileManager, URLSession)
-import WebKit      // Embedded Safari engine (WKWebView) + JS<->Swift message bridge
+import AppKit                 // macOS desktop UI framework (NSApplication, NSWindow, NSMenu, NSOpenPanel)
+import Foundation             // Core utilities (Process, URL, FileManager, URLSession)
+import UniformTypeIdentifiers // File type filters for NSOpenPanel (.png, .jpeg, .webP, .gif)
+import WebKit                 // Embedded Safari engine (WKWebView) + JS<->Swift message bridge
 
 private struct EmployeesResponse: Decodable, Sendable {
     let employees: [EmployeeStatus]
@@ -448,6 +449,21 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let host = url.host?.lowercased()
         let isLocal = (host == "127.0.0.1" || host == "localhost") && url.port == port
         return !isLocal
+    }
+
+    /// Present a native file picker when `<input type="file">` is triggered inside `WKWebView`.
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif]
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
     }
 
     /// Open `target="_blank"` links (such as Markdown links in Chat/Journal) in the default browser.
