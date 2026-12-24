@@ -44,6 +44,7 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var statusMenu: NSMenu!
     // `?` means optional: holds the spawned `uv run perfectcrew` child process, or nil if external/stopped.
     private var backendProcess: Process?
+    private var signalSources: [DispatchSourceSignal] = []
     private var statusPollTask: Task<Void, Never>?
     private var employees: [EmployeeStatus] = []
     private let port: Int
@@ -75,12 +76,33 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         setupStatusItem()
         setupWindow()
         startBackendAndLoad()
+        // Install signal handlers *after* spawning the child backend so `uv`/Python do not
+        // inherit `SIG_IGN` across `exec` (which would cause `proc.terminate()` to be ignored).
+        setupSignalHandlers()
         // Bring the app window to the front even when launched from a terminal (`just run`).
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Routes terminal signals (`Ctrl+C`, `kill`, closed shell) through `NSApp.terminate(nil)`
+    /// so `applicationWillTerminate` stops the child Python server instead of orphaning it.
+    private func setupSignalHandlers() {
+        for sig in [SIGINT, SIGTERM, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated {
+                    NSApp.terminate(nil)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
     /// Called by AppKit right before the app exits; ensures the poller and child Python server stop cleanly.
     func applicationWillTerminate(_ notification: Notification) {
+        signalSources.forEach { $0.cancel() }
+        signalSources.removeAll()
         statusPollTask?.cancel()
         statusPollTask = nil
         stopBackend()
@@ -381,12 +403,17 @@ final class PerfectCrewDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    /// Sends SIGTERM to the managed Python server process if it is still running.
+    /// Sends SIGTERM to the managed Python server process and waits briefly for it to release the port.
     private func stopBackend() {
         // `guard` exits early if there is no running process (Swift's preferred early-return pattern).
-        guard let proc = backendProcess, proc.isRunning else { return }
-        proc.terminate()
+        guard let proc = backendProcess else { return }
         backendProcess = nil
+        guard proc.isRunning else { return }
+        proc.terminate()
+        let deadline = Date().addingTimeInterval(3.0)
+        while proc.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     /// Polls `/api/health` asynchronously (up to 15 seconds) and navigates the WebView once FastAPI is up.
