@@ -82,26 +82,26 @@ function formatAssistantHistoryText(text) {
   return stripped;
 }
 
-const AUTOMATED_PROMPT_LABELS = {
-  "Automated Check-In": "Automated check-in",
-  "Scheduled Reminder": "Scheduled reminder",
-  "Automated Daily Blog Reminder": "Journal reminder",
-  "Automated Resume": "Resumed task",
-  "Automated Schedule Check": "Schedule request",
-};
-
-function describeAutomatedPrompt(text, explicitAutomated) {
+function describeAutomatedPrompt(text, isCompaction = false) {
+  if (isCompaction) {
+    const summaryMatch = text.match(/<summary>\n([\s\S]*?)\n<\/summary>/);
+    const firstLine = (summaryMatch?.[1] || "")
+      .split("\n")
+      .map((l) => l.replace(/^#+\s*/, "").trim())
+      .find(Boolean);
+    return {
+      label: "Session hand-off",
+      preview: firstLine || "Continuing from compacted chat history.",
+    };
+  }
   const match = text.match(/^\[([^\]—]+?)(?: — [^\]]+)?\]\s*/);
-  if (match && Object.hasOwn(AUTOMATED_PROMPT_LABELS, match[1])) {
+  if (match) {
     const preview = text
       .slice(match[0].length)
       .replace(/^You asked to be nudged now for:\s*/, "");
-    return { label: AUTOMATED_PROMPT_LABELS[match[1]], preview };
+    return { label: match[1].trim(), preview };
   }
-  if (explicitAutomated) {
-    return { label: "Automated prompt", preview: text.split("\n")[0] || text };
-  }
-  return null;
+  return { label: "Automated prompt", preview: text.split("\n")[0] || text };
 }
 
 function historyToMessages(history, employeeId) {
@@ -150,10 +150,7 @@ function historyToMessages(history, employeeId) {
     if (!text && !images.length) continue;
 
     const isAssistant = role !== "user" && role !== "system";
-    // New items explicitly carry `is_automated`; legacy items fall back to bracketed headers.
-    const isAutomatedUser =
-      role === "user" &&
-      (item.is_automated === true || (item.is_automated !== false && !images.length));
+    const isAutomatedUser = role === "user" && Boolean(item.is_automated);
     const content = isAssistant ? formatAssistantHistoryText(text) : text;
 
     if (!isAssistant) {
@@ -195,7 +192,9 @@ function historyToMessages(history, employeeId) {
       content,
       timestamp,
       images,
-      prompt: isAutomatedUser ? describeAutomatedPrompt(content, item.is_automated === true) : null,
+      prompt: isAutomatedUser
+        ? describeAutomatedPrompt(content, item.is_compaction === true)
+        : null,
       activity,
     });
     activity = [];
@@ -413,7 +412,8 @@ function perfectCrewApp() {
         emp &&
           (emp.status === "working" ||
             this.isBusy(`chat:${emp.id}`) ||
-            this.isBusy(`checkin:${emp.id}`))
+            this.isBusy(`checkin:${emp.id}`) ||
+            this.isBusy(`compact:${emp.id}`))
       );
     },
 
@@ -1012,6 +1012,22 @@ function perfectCrewApp() {
           this.activeEmployee = data.employee;
         }
         this.notice = `${data.employee.name} is running a fresh check-in…`;
+        await this.loadEmployees();
+      });
+    },
+
+    async compactActiveChat() {
+      const empId = this.activeEmployee?.id;
+      if (!empId || this.isActiveBusy() || !this.activeMessages.length) return;
+      this.notice = "";
+      await this.runBusy(`compact:${empId}`, async () => {
+        const data = await this.api(`/api/employees/${empId}/compact`, {
+          method: "POST",
+        });
+        if (this.activeEmployee?.id === empId) {
+          this.activeEmployee = data.employee;
+        }
+        this.notice = `${data.employee.name} is compacting chat history…`;
         await this.loadEmployees();
       });
     },

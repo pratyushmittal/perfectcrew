@@ -33,11 +33,14 @@ __all__ = [
 # Metadata keys saved in `history.json` for UI/auditing/debugging, stripped before replaying back to the LLM:
 # - `is_automated`: stamped on `role: "user"` items so the UI can distinguish system-generated
 #   nudges/prompts from human chat messages.
+# - `is_compaction`: marks the synthetic session hand-off message written by `compact.run_compaction`
+#   so crash recovery (`has_unfinished_turn`) does not treat it as an interrupted turn.
 # - `timestamp`: stamped by `_serialize_item` the first time each history item is saved.
 # - `response_id`, `usage`: stamped by `get_response` onto the final assistant item from the API `Response`.
 # - `parsed_arguments` (and `parsed` inside `content` parts): attached client-side by `client.responses.parse(...)`.
 _STRIPPED_RESPONSE_KEYS = {
     "is_automated",
+    "is_compaction",
     "parsed_arguments",
     "response_id",
     "timestamp",
@@ -261,16 +264,16 @@ def save_history(employee: Employee, history: Sequence[Mapping[str, Any]]) -> No
 
 
 def has_unfinished_turn(employee: Employee) -> bool:
-    """True if `history.json` is non-empty and doesn't end on a final assistant message."""
+    """True if `history.json` is non-empty and doesn't end on a final assistant or compaction message."""
     history = get_history(employee)
     if not history:
         return False
     last = history[-1]
-    return not (
-        isinstance(last, dict)
-        and last.get("role") == "assistant"
-        and last.get("phase") != "commentary"
-    )
+    if not isinstance(last, dict):
+        return True
+    if last.get("is_compaction"):
+        return False
+    return not (last.get("role") == "assistant" and last.get("phase") != "commentary")
 
 
 def _extract_attention_note(text: str) -> str:

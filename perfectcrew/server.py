@@ -26,6 +26,7 @@ from perfectcrew.core.config import load_config, redacted_config, save_config
 from perfectcrew.core.hr import Employee, EmployeePermissions, GrantedMCPServer
 from perfectcrew.core.llm_calls.auditions import JobBrief, audition_candidates
 from perfectcrew.core.llm_calls.checkin import run_checkin
+from perfectcrew.core.llm_calls.compact import run_compaction
 from perfectcrew.core.llm_calls.day_1 import hire_candidate, run_day1
 from perfectcrew.core.mcp_client import (
     connect_mcp_server,
@@ -109,6 +110,7 @@ def _ensure_idle(employee: Employee) -> None:
 
 def _employee_payload(employee: Employee) -> dict[str, Any]:
     data = asdict(employee)
+    data["last_input_tokens"] = employee.last_input_tokens
     if _is_working(employee.id):
         data["status"] = "working"
     elif employee.last_error and employee.status != "candidate":
@@ -157,6 +159,7 @@ def _start_background_turn(
     return {"started": True, "employee": _employee_payload(employee)}
 
 
+# Note: `static/app.js` (`historyToMessages`) matches `[Automated Resume]` to fold resumes into Activity.
 _RESUME_PROMPT = (
     "[Automated Resume]\n"
     "The machine disconnected while you were working and is back now. "
@@ -509,6 +512,16 @@ async def api_chat(employee_id: str, payload: _ChatRequest) -> dict[str, Any]:
 async def api_trigger_checkin(employee_id: str) -> dict[str, Any]:
     employee = _require_employee(employee_id)
     return _start_background_turn(employee, lambda: run_checkin(employee))
+
+
+@app.post("/api/employees/{employee_id}/compact")
+async def api_compact_employee(employee_id: str) -> dict[str, Any]:
+    employee = _require_employee(employee_id)
+    if not work.get_history(employee):
+        raise HTTPException(
+            status_code=400, detail="No conversation history to compact yet."
+        )
+    return _start_background_turn(employee, lambda: run_compaction(employee))
 
 
 @app.patch("/api/employees/{employee_id}/avatar")

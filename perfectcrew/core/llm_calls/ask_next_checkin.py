@@ -68,6 +68,7 @@ async def ask_next_checkin(employee: Employee) -> tuple[Response, float]:
     cost, so we ask for JSON in a regular turn instead. Passes `update_last_run=False` so
     schedule bookkeeping doesn't count as work for the 24h blogging check.
     """
+    # Note: `static/app.js` (`historyToMessages`) matches `[Automated Schedule Check` to fold this into Activity.
     prompt = (
         f"[Automated Schedule Check — {local_now_iso()}]\n"
         "In how many minutes should I nudge you next? Choose anything between 15 minutes and 7 days "

@@ -306,7 +306,7 @@ def given_initial_conversation(name: str) -> None:
     work.save_history(
         emp,
         [
-            {"role": "user", "content": "Hello Maya"},
+            {"role": "user", "content": "Hello Maya", "is_automated": False},
             {
                 "id": "msg_init",
                 "type": "message",
@@ -550,6 +550,12 @@ def when_attach_two_and_remove_first(ui_ctx: dict[str, Any], name: str) -> None:
     expect(page.locator(".draft-image")).to_have_count(1)
 
 
+@when(parsers.parse('I click Compact chat for "{name}"'))
+def when_click_compact_chat(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    page.get_by_role("button", name="Compact chat").click()
+
+
 @when("I return to the crew with Escape")
 def when_return_crew_escape(ui_ctx: dict[str, Any]) -> None:
     page: Page = ui_ctx["page"]
@@ -566,6 +572,7 @@ def when_employee_posts_away(name: str) -> None:
             {
                 "role": "user",
                 "content": "[Automated Check-In — 2026-12-24T10:00:00+05:30]\nQuick pulse check.",
+                "is_automated": True,
             },
             {
                 "id": "msg_away",
@@ -774,6 +781,13 @@ def then_image_lightbox_escape(ui_ctx: dict[str, Any]) -> None:
     expect(viewer).to_have_count(0)
     # Employee detail page is still open (Escape only closed the dialog)
     expect(page.locator(".detail")).to_be_visible()
+
+
+@then(parsers.parse('the chat shows a Session hand-off card for "{name}"'))
+def then_session_handoff_card(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    card = page.locator(".reply-context", has_text="Session hand-off")
+    expect(card).to_be_visible(timeout=8000)
 
 
 @then("the chat has no unread divider")

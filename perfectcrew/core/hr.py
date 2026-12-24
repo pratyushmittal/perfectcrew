@@ -18,6 +18,10 @@ from perfectcrew.core.utils import atomic_write_text, slugify, utc_now_iso
 
 logger = logging.getLogger("perfectcrew.hr")
 
+# Cache `(mtime_ns, size) -> last_input_tokens` per `history.json` so reading
+# `employee.last_input_tokens` on every poll costs a single `stat()` call.
+_token_cache: dict[Path, tuple[int, int, int]] = {}
+
 
 @dataclass
 class GrantedDirectory:
@@ -91,6 +95,32 @@ class Employee:
         path = self.dir_path / "workspace"
         (path / "blog" / "assets").mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def last_input_tokens(self) -> int:
+        """Latest turn's input token count derived from `history.json` (cached by file stat)."""
+        path = self.dir_path / "history.json"
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            return 0
+        cached = _token_cache.get(path)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        tokens = 0
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                for item in reversed(raw):
+                    usage = item.get("usage") if isinstance(item, dict) else None
+                    val = usage.get("input_tokens") if isinstance(usage, dict) else None
+                    if isinstance(val, int) and val > 0:
+                        tokens = val
+                        break
+        except (OSError, json.JSONDecodeError):
+            return 0
+        _token_cache[path] = (st.st_mtime_ns, st.st_size, tokens)
+        return tokens
 
     @property
     def instructions(self) -> str:
@@ -222,6 +252,7 @@ def save_employee(employee: Employee) -> None:
 
 def delete_employee(employee_id: str) -> bool:
     emp_dir = _employees_root() / _validate_employee_id(employee_id)
+    _token_cache.pop(emp_dir / "history.json", None)
     index = _read_index()
     existed = index.pop(employee_id, None) is not None
     if existed:

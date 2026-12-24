@@ -779,6 +779,20 @@
                 <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#key-round"/></svg>
                 <span>Copy SSH key</span>
               </button>
+              <button
+                class="profile-action"
+                :disabled="isActiveBusy() || !activeMessages.length"
+                @click="compactActiveChat()"
+                title="Archive history and start a fresh compacted session"
+              >
+                <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#archive"/></svg>
+                <span x-text="isBusy('compact:' + activeEmployee.id) ? 'Compacting…' : 'Compact chat'"></span>
+                <span
+                  class="profile-action-meta"
+                  x-show="activeEmployee.last_input_tokens >= 1000"
+                  x-text="Math.round(activeEmployee.last_input_tokens / 1000) + 'k'"
+                ></span>
+              </button>
             </div>
 
             <button

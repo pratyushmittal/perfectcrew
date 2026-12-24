@@ -634,6 +634,7 @@ textarea { resize: vertical; min-height: 82px; }
   border-radius: 10px;
 }
 .profile-action .icon { color: #39766b; }
+.profile-action-meta { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .profile-action:hover:enabled { background: #e3e9df; }
 .profile .back { font-size: 13px; }
 .profile .back:hover:enabled { background: #ffebea; }

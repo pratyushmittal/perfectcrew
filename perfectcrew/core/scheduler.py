@@ -12,6 +12,7 @@ from perfectcrew.core import hr, work
 from perfectcrew.core.hr import Employee
 from perfectcrew.core.llm_calls.ask_next_checkin import ask_next_checkin
 from perfectcrew.core.llm_calls.checkin import run_checkin
+from perfectcrew.core.llm_calls.compact import needs_compaction, run_compaction
 from perfectcrew.core.llm_calls.update_blog import run_update_blog
 
 logger = logging.getLogger("perfectcrew.scheduler")
@@ -67,6 +68,8 @@ def _pick_scheduled_action(
         return run_checkin
     if due is None:
         return ask_next_checkin
+    if needs_compaction(employee):
+        return run_compaction
     if _needs_blog_update(employee, now):
         return run_update_blog
     return None

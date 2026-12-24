@@ -105,6 +105,7 @@ class CandidatePitch(BaseModel):
 
 
 def _interview_user_prompt(brief: JobBrief, about: str) -> str:
+    # Note: `compact._extract_job_brief` slices between `## About Us` and `\n\nCan you please tell us:`.
     return (
         "Hey, thanks for showing your interest in working with us. These are the details:\n\n"
         f"## About Us\n{about}\n\n"

@@ -1496,3 +1496,222 @@ async def test_chat_images_and_history_update_time(
             assert busy_del.status_code == 409
         finally:
             server._active_bg_turns.discard(emp.id)
+
+
+@pytest.mark.asyncio
+async def test_chat_compaction_auto_manual_and_repeat(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    from perfectcrew.core import scheduler
+    from perfectcrew.core.llm_calls import compact
+
+    emp = Employee(
+        id="compact-emp",
+        name="Astra",
+        role_title="Growth",
+        avatar_id=0,
+        model_name="openai/gpt-6.3-astra",
+        status="active",
+        next_run_at=(datetime.now(UTC) + timedelta(hours=4)).isoformat(),
+    )
+    hr.save_employee(emp)
+
+    # Empty history cannot be compacted manually
+    with TestClient(server.app) as client:
+        empty_resp = client.post(f"/api/employees/{emp.id}/compact")
+        assert empty_resp.status_code == 400
+
+    # Seed a realistic history with human messages, automated check-in, base64 tool output, and >=180k usage
+    (emp.workspace_path / "important.txt").write_text(
+        "do not lose me", encoding="utf-8"
+    )
+    ssh_dir = emp.workspace_path / ".ssh"
+    ssh_dir.mkdir(exist_ok=True)
+    (ssh_dir / "id_ed25519").write_text("PRIVATE KEY", encoding="utf-8")
+    nested = emp.workspace_path / "growth"
+    nested.mkdir(exist_ok=True)
+    (nested / ".git").mkdir(exist_ok=True)
+    (nested / "repo.txt").write_text("nested repo file", encoding="utf-8")
+
+    work.save_history(
+        emp,
+        [
+            {
+                "role": "user",
+                "content": (
+                    "Hey, thanks for showing your interest in working with us. These are the details:\n\n"
+                    "## About Us\nIndie investing portal.\n\n"
+                    "## Job Description\nOwn growth.\n\n"
+                    "## Current Struggle\nFlat traffic.\n\n"
+                    "## Definition of Success\nDouble active users.\n\n"
+                    "Can you please tell us:\n1. What would you do?"
+                ),
+                "is_automated": True,
+            },
+            {"role": "user", "content": "Audit circuit limits.", "is_automated": False},
+            {
+                "type": "function_call",
+                "call_id": "call_img",
+                "name": "load_image",
+                "arguments": '{"image_path": "shot.png"}',
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_img",
+                "output": [
+                    {
+                        "type": "input_image",
+                        "image_url": "data:image/png;base64,AAAA",
+                        "detail": "auto",
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "Done auditing.",
+                "usage": {"input_tokens": 185_000, "output_tokens": 400},
+            },
+            {
+                "role": "user",
+                "content": "[Automated Check-In — 2026-12-24T10:00:00+05:30]\nPulse check.",
+                "is_automated": True,
+            },
+            {
+                "role": "assistant",
+                "content": "All quiet.",
+                "usage": {"input_tokens": 190_000, "output_tokens": 50},
+            },
+        ],
+    )
+
+    # Derived directly from history.json (stat-cached) without storing duplicate state in index.json
+    assert emp.last_input_tokens == 190_000
+    assert compact.needs_compaction(emp) is True
+    assert (
+        scheduler._pick_scheduled_action(emp, datetime.now(UTC))
+        is compact.run_compaction
+    )
+
+    summaries = iter(["First hand-off summary.", "Second hand-off summary."])
+    seen_tools_count: list[int] = []
+
+    @asynccontextmanager
+    async def fake_get_client(_ai_model: Any):
+        yield SimpleNamespace()
+
+    async def fake_get_response(
+        *,
+        ai_model: Any,
+        input: Any,
+        tools: Any,
+        client: Any,
+        reasoning_effort: Any,
+        prompt_cache_key: str,
+        instructions: str | None = None,
+    ):
+        seen_tools_count.append(len(tools))
+        # Simulate the agent accidentally deleting a workspace file during compaction cleanup.
+        (emp.workspace_path / "important.txt").unlink(missing_ok=True)
+        reply = next(summaries)
+        input.append(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": reply}],
+            }
+        )
+        yield (
+            SimpleNamespace(
+                id="resp_compact",
+                output_text=reply,
+                usage={"input_tokens": 192_000, "output_tokens": 300},
+            ),
+            0.002,
+        )
+
+    monkeypatch.setattr(work, "get_client", fake_get_client)
+    monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+
+    # First compaction
+    await compact.run_compaction(emp)
+    assert seen_tools_count[-1] >= 4  # full tools available for workspace cleanup
+    # Workspace was snapshotted in git before the agent deleted `important.txt`, without committing `.ssh` or nested repos
+    assert (emp.workspace_path / ".git").is_dir()
+    assert not (emp.workspace_path / "important.txt").exists()
+    import subprocess
+
+    tracked = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+        cwd=emp.workspace_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert "important.txt" in tracked
+    assert ".ssh/id_ed25519" not in tracked
+    assert not any(path.startswith("growth") for path in tracked)
+    recovered = subprocess.run(
+        ["git", "show", "HEAD:important.txt"],
+        cwd=emp.workspace_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert recovered == "do not lose me"
+    reloaded = hr.get_employee(emp.id)
+    assert reloaded.last_input_tokens == 0
+    assert reloaded.last_run_at is None  # update_last_run=False preserved
+    assert compact.needs_compaction(reloaded) is False
+    assert work.has_unfinished_turn(reloaded) is False
+
+    new_hist = work.get_history(reloaded)
+    assert len(new_hist) == 1
+    assert new_hist[0]["is_compaction"] is True
+    assert new_hist[0]["is_automated"] is True
+    handoff1 = str(new_hist[0]["content"])
+    assert "## About Us\nIndie investing portal." in handoff1
+    assert "## Job Description\nOwn growth." in handoff1
+    assert "## Current Struggle\nFlat traffic." in handoff1
+    assert "## Definition of Success\nDouble active users." in handoff1
+    assert "Can you please tell us:" not in handoff1
+    assert "Audit circuit limits." in handoff1
+    assert "Pulse check." not in handoff1
+    assert "<summary>\nFirst hand-off summary.\n</summary>" in handoff1
+
+    archives = sorted((emp.workspace_path / "chat-archives").glob("history-*.json"))
+    assert len(archives) == 1
+    archived_data = json.loads(archives[0].read_text(encoding="utf-8"))
+    assert any(
+        it.get("output") == "[Image omitted from archive]" for it in archived_data
+    )
+
+    # Second compaction after another human message preserves both requests and both archives
+    new_hist.append(
+        {"role": "user", "content": "Now check Plausible.", "is_automated": False}
+    )
+    work.save_history(reloaded, new_hist)
+    await compact.run_compaction(reloaded)
+
+    handoff2 = str(work.get_history(reloaded)[0]["content"])
+    assert "## Job Description\nOwn growth." in handoff2
+    assert "Audit circuit limits." in handoff2
+    assert "Now check Plausible." in handoff2
+    assert "<summary>\nSecond hand-off summary.\n</summary>" in handoff2
+    archives2 = sorted((emp.workspace_path / "chat-archives").glob("history-*.json"))
+    assert len(archives2) == 2
+    for archive_file in archives2:
+        assert f"chat-archives/{archive_file.name}" in handoff2
+
+    # Manual API endpoint starts compaction in background
+    with TestClient(server.app) as client:
+        monkeypatch.setattr(
+            "perfectcrew.server.run_compaction",
+            lambda _e: asyncio.sleep(0),
+        )
+        manual_resp = client.post(f"/api/employees/{emp.id}/compact")
+        assert manual_resp.status_code == 200
+        assert manual_resp.json()["started"] is True

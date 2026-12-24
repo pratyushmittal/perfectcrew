@@ -81,6 +81,8 @@ Feature: Perfect Crew Web UI
     And I send the chat message "Check this screenshot"
     Then the chat feed for "Maya" shows the reply "Maya reply: Check this screenshot [1 image]"
     And clicking the sent image opens the lightbox and Escape closes it
+    When I click Compact chat for "Maya"
+    Then the chat shows a Session hand-off card for "Maya"
     And there are no browser console or page errors
 
   Scenario: Opening chat at unread messages and using Escape to navigate back
