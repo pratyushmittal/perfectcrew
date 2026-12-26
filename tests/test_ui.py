@@ -210,11 +210,21 @@ def _install_mock_llms(
         )
         yield SimpleNamespace(id="resp_ui", output_text=reply), 0.001
 
+    async def _fake_aclose() -> None:
+        return None
+
+    fake_google_client = SimpleNamespace(aio=SimpleNamespace(aclose=_fake_aclose))
+
     monkeypatch.setattr(work, "get_client", fake_get_client)
     monkeypatch.setattr(
         work, "_callable_get_structured_response", fake_get_structured_response
     )
     monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+    monkeypatch.setattr(work.google, "get_client", lambda _m: fake_google_client)
+    monkeypatch.setattr(
+        work.google, "get_structured_response", fake_get_structured_response
+    )
+    monkeypatch.setattr(work.google, "get_response", fake_get_response)
 
 
 # --- Given steps ---
@@ -222,7 +232,9 @@ def _install_mock_llms(
 
 @given("an empty Perfect Crew office with no settings configured")
 def given_empty_unconfigured(ui_ctx: dict[str, Any]) -> None:
-    save_config(Config(openrouter_api_key="", openai_api_key="", about=""))
+    save_config(
+        Config(openrouter_api_key="", openai_api_key="", gemini_api_key="", about="")
+    )
 
 
 @given("a configured Perfect Crew office with mocked LLM auditions")
@@ -231,6 +243,7 @@ def given_configured_mocked(ui_ctx: dict[str, Any]) -> None:
         Config(
             openrouter_api_key="sk-or-dummy-111111111111",
             openai_api_key="",
+            gemini_api_key="AIza-dummy-111111111111",
             about="Small indie studio.",
         )
     )

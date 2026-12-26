@@ -69,6 +69,7 @@ class _SchedulePatchRequest:
 class _ConfigUpdateRequest:
     openrouter_api_key: str | None = None
     openai_api_key: str | None = None
+    gemini_api_key: str | None = None
     about: str | None = None
 
 
@@ -239,14 +240,12 @@ async def get_config() -> dict[str, Any]:
 @app.put("/api/config")
 async def update_config(payload: _ConfigUpdateRequest) -> dict[str, Any]:
     cfg = load_config()
-    if payload.openrouter_api_key is not None:
-        val = payload.openrouter_api_key.strip()
-        if val and "..." not in val and "••••" not in val:
-            cfg.openrouter_api_key = val
-    if payload.openai_api_key is not None:
-        val = payload.openai_api_key.strip()
-        if val and "..." not in val and "••••" not in val:
-            cfg.openai_api_key = val
+    for field_name in ("openrouter_api_key", "openai_api_key", "gemini_api_key"):
+        raw = getattr(payload, field_name)
+        if raw is not None:
+            val = raw.strip()
+            if val and "..." not in val and "••••" not in val:
+                setattr(cfg, field_name, val)
     if payload.about is not None:
         cfg.about = payload.about.strip()
     save_config(cfg)

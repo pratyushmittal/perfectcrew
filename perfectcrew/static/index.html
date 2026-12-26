@@ -834,6 +834,11 @@
         <span class="field-hint">For direct OpenAI models and image generation.</span>
         <input type="password" x-model="settingsDraft.openaiKey" :placeholder="config?.configured?.openai ? 'Configured (leave blank to keep)' : 'sk-…'" />
       </label>
+      <label>
+        Gemini API key <small>Optional</small>
+        <span class="field-hint">For direct Google Gemini models (Neon &amp; Helium).</span>
+        <input type="password" x-model="settingsDraft.geminiKey" :placeholder="config?.configured?.gemini ? 'Configured (leave blank to keep)' : 'AIza…'" />
+      </label>
       <div class="actions">
         <button type="button" class="btn" @click="$refs.settings.close()">Cancel</button>
         <button type="submit" class="btn btn-primary" :disabled="isBusy('settings')" x-text="isBusy('settings') ? 'Saving…' : 'Save settings'"></button>

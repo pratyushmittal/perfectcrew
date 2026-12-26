@@ -11,7 +11,7 @@ version = "0.1.0"
 description = "Virtual office for hiring and running local AI employees"
 requires-python = ">=3.12"
 dependencies = [
-    "callable-ai>=0.2.2",
+    "callable-ai>=0.2.3",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "mcp>=1.10.0",

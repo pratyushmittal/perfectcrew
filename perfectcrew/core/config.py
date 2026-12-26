@@ -14,9 +14,10 @@ from perfectcrew.core.utils import atomic_write_text
 logger = logging.getLogger("perfectcrew.config")
 
 _APP_DIR_ENV = "PERFECTCREW_HOME"
-_PROVIDER_ENV_VARS = {
-    "openrouter": "OPENROUTER_API_KEY",
-    "openai": "OPENAI_API_KEY",
+_PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
+    "openrouter": ("OPENROUTER_API_KEY",),
+    "openai": ("OPENAI_API_KEY",),
+    "google": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 
 
@@ -24,6 +25,7 @@ _PROVIDER_ENV_VARS = {
 class Config:
     openrouter_api_key: str = ""
     openai_api_key: str = ""
+    gemini_api_key: str = ""
     about: str = ""
 
 
@@ -49,6 +51,7 @@ def load_config() -> Config:
         return Config(
             openrouter_api_key=str(raw.get("openrouter_api_key", "")),
             openai_api_key=str(raw.get("openai_api_key", "")),
+            gemini_api_key=str(raw.get("gemini_api_key", "")),
             about=str(raw.get("about", "")),
         )
     except Exception as exc:
@@ -72,11 +75,14 @@ def get_api_key(provider: str, cfg: Config | None = None) -> str:
     stored = {
         "openrouter": cfg.openrouter_api_key,
         "openai": cfg.openai_api_key,
+        "google": cfg.gemini_api_key,
     }.get(provider_key, "")
     if stored.strip():
         return stored.strip()
-    env_name = _PROVIDER_ENV_VARS.get(provider_key)
-    return os.environ.get(env_name, "").strip() if env_name else ""
+    for env_name in _PROVIDER_ENV_VARS.get(provider_key, ()):
+        if val := os.environ.get(env_name, "").strip():
+            return val
+    return ""
 
 
 def _mask_secret(raw: str) -> str:
@@ -90,10 +96,12 @@ def redacted_config(cfg: Config | None = None) -> dict[str, Any]:
     return {
         "openrouter_api_key": _mask_secret(cfg.openrouter_api_key),
         "openai_api_key": _mask_secret(cfg.openai_api_key),
+        "gemini_api_key": _mask_secret(cfg.gemini_api_key),
         "about": cfg.about,
         "configured": {
             "openrouter": bool(get_api_key("openrouter", cfg)),
             "openai": bool(get_api_key("openai", cfg)),
+            "gemini": bool(get_api_key("google", cfg)),
             "about": bool(cfg.about.strip()),
         },
     }

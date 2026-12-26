@@ -41,6 +41,31 @@ def _openrouter_model(
     )
 
 
+def _google_model(
+    *,
+    name: str,
+    input_tokens_cost_usd: float,
+    input_tokens_cached_cost_usd: float,
+    input_tokens_cache_write_cost_usd: float,
+    output_tokens_cost_usd: float,
+    output_tokens_reasoning_cost_usd: float,
+    web_search_cost_usd: float | None = 14.0,
+) -> AIModel:
+    return AIModel(
+        name=name,
+        api_key="",
+        provider="google",
+        input_tokens_cost_usd=input_tokens_cost_usd,
+        input_tokens_cached_cost_usd=input_tokens_cached_cost_usd,
+        input_tokens_cache_write_cost_usd=input_tokens_cache_write_cost_usd,
+        output_tokens_cost_usd=output_tokens_cost_usd,
+        output_tokens_reasoning_cost_usd=output_tokens_reasoning_cost_usd,
+        web_search_cost_usd=web_search_cost_usd,
+        # Keep callable-ai's returned spend in USD (default usd_to_inr_rate is 110).
+        usd_to_inr_rate=1,
+    )
+
+
 _GPT63_ASTRA = _openrouter_model(
     name="openai/gpt-6.3-astra",
     input_tokens_cost_usd=8.0,
@@ -51,8 +76,10 @@ _GPT63_ASTRA = _openrouter_model(
     web_search_cost_usd=10.0,
 )
 
-_GEMINI_HELIUM = _openrouter_model(
-    name="google/gemini-helium",
+# Gemini Neon & Helium use direct Google Gemini API access (not OpenRouter)
+# because their OpenRouter endpoints are unavailable in Asia Pacific.
+_GEMINI_HELIUM = _google_model(
+    name="gemini-helium",
     input_tokens_cost_usd=1.5,
     input_tokens_cached_cost_usd=0.075,
     input_tokens_cache_write_cost_usd=1.5,
@@ -61,8 +88,8 @@ _GEMINI_HELIUM = _openrouter_model(
     web_search_cost_usd=14.0,
 )
 
-_GEMINI_NEON = _openrouter_model(
-    name="google/gemini-4-neon",
+_GEMINI_NEON = _google_model(
+    name="gemini-4-neon",
     input_tokens_cost_usd=3.0,
     input_tokens_cached_cost_usd=0.15,
     input_tokens_cache_write_cost_usd=3.0,
@@ -143,6 +170,6 @@ def resolve_ai_model(name: str) -> AIModel:
     if not api_key:
         raise ValueError(
             f"Missing API key for '{model.name}' (provider: {model.provider}). "
-            "Add your key in API Keys or set OPENROUTER_API_KEY / OPENAI_API_KEY."
+            "Add your key in Settings or set OPENROUTER_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY."
         )
     return replace(model, api_key=api_key)

@@ -39,6 +39,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         Config(
             openrouter_api_key="sk-or-dummy-000000000000",
             openai_api_key="",
+            gemini_api_key="AIza-dummy-000000000000",
             about="Small indie studio building fast local-first tools.",
         )
     )
@@ -66,9 +67,11 @@ def test_static_ui_and_config_redaction(isolated_env: Path) -> None:
 
         cfg_resp = client.get("/api/config").json()
         assert cfg_resp["configured"]["openrouter"] is True
+        assert cfg_resp["configured"]["gemini"] is True
         assert cfg_resp["configured"]["about"] is True
         assert "indie studio" in cfg_resp["about"]
         assert "000000000000" not in cfg_resp["openrouter_api_key"]
+        assert "000000000000" not in cfg_resp["gemini_api_key"]
         assert len(cfg_resp["models"]) == len(ai_models.AUDITION_MODELS)
 
         # Updating `about` with blank API key fields keeps existing saved keys intact.
@@ -77,12 +80,23 @@ def test_static_ui_and_config_redaction(isolated_env: Path) -> None:
             json={
                 "openrouter_api_key": "",
                 "openai_api_key": "",
+                "gemini_api_key": "",
                 "about": "Updated studio bio.",
             },
         )
         assert updated.status_code == 200
         assert updated.json()["configured"]["openrouter"] is True
+        assert updated.json()["configured"]["gemini"] is True
         assert updated.json()["about"] == "Updated studio bio."
+
+        # Saving a new Gemini key persists and redacts it while leaving other keys untouched.
+        updated_gemini = client.put(
+            "/api/config",
+            json={"gemini_api_key": "AIza-new-secret-999999"},
+        )
+        assert updated_gemini.status_code == 200
+        assert "999999" not in updated_gemini.json()["gemini_api_key"]
+        assert load_config().gemini_api_key == "AIza-new-secret-999999"
 
 
 def test_full_hiring_permissions_day1_and_chat_flow(
@@ -242,11 +256,21 @@ def test_full_hiring_permissions_day1_and_chat_flow(
         hr.save_employee(employee)
         return {"cdp_url": "http://127.0.0.1:9229", "profile_dir": "/tmp/chrome"}
 
+    async def _fake_aclose() -> None:
+        return None
+
+    fake_google_client = SimpleNamespace(aio=SimpleNamespace(aclose=_fake_aclose))
+
     monkeypatch.setattr(work, "get_client", fake_get_client)
     monkeypatch.setattr(
         work, "_callable_get_structured_response", fake_get_structured_response
     )
     monkeypatch.setattr(work, "_callable_get_response", fake_get_response)
+    monkeypatch.setattr(work.google, "get_client", lambda _m: fake_google_client)
+    monkeypatch.setattr(
+        work.google, "get_structured_response", fake_get_structured_response
+    )
+    monkeypatch.setattr(work.google, "get_response", fake_get_response)
     monkeypatch.setattr("perfectcrew.server.connect_mcp_server", fake_connect_mcp)
     monkeypatch.setattr("perfectcrew.server.open_employee_browser", fake_open_browser)
 
@@ -1715,3 +1739,121 @@ async def test_chat_compaction_auto_manual_and_repeat(
         manual_resp = client.post(f"/api/employees/{emp.id}/compact")
         assert manual_resp.status_code == 200
         assert manual_resp.json()["started"] is True
+
+
+async def test_google_gemini_direct_provider_flow(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from google.genai import types as genai_types
+
+    # Both Gemini Neon and Helium resolve to direct Google provider with GEMINI_API_KEY fallback.
+    save_config(Config(openrouter_api_key="", openai_api_key="", gemini_api_key=""))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        ai_models.resolve_ai_model("gemini-4-neon")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-env-000000000000")
+    helium = ai_models.resolve_ai_model("gemini-helium")
+    neon = ai_models.resolve_ai_model("gemini-4-neon")
+    assert helium.provider == "google" and helium.api_key == "AIza-env-000000000000"
+    assert neon.provider == "google" and neon.api_key == "AIza-env-000000000000"
+    assert neon.base_url is None
+
+    # Exercise work.get_response -> callable_ai.google.get_response across 2 turns,
+    # verifying client cleanup, USD costing, and thought_signature preservation via history.json.
+    sig = b"\x01\x02neon-sig"
+    responses = [
+        genai_types.GenerateContentResponse(
+            response_id="g-resp-1",
+            model_version="gemini-4-neon",
+            candidates=[
+                genai_types.Candidate(
+                    finish_reason=genai_types.FinishReason.STOP,
+                    content=genai_types.Content(
+                        role="model",
+                        parts=[
+                            genai_types.Part(
+                                text="First direct Gemini reply.",
+                                thought_signature=sig,
+                            )
+                        ],
+                    ),
+                )
+            ],
+            usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=100_000,
+                cached_content_token_count=0,
+                candidates_token_count=10_000,
+                thoughts_token_count=0,
+                total_token_count=110_000,
+            ),
+        ),
+        genai_types.GenerateContentResponse(
+            response_id="g-resp-2",
+            model_version="gemini-4-neon",
+            candidates=[
+                genai_types.Candidate(
+                    finish_reason=genai_types.FinishReason.STOP,
+                    content=genai_types.Content(
+                        role="model",
+                        parts=[genai_types.Part(text="Second reply with context.")],
+                    ),
+                )
+            ],
+            usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=120_000,
+                cached_content_token_count=100_000,
+                candidates_token_count=5_000,
+                thoughts_token_count=0,
+                total_token_count=125_000,
+            ),
+        ),
+    ]
+    calls: list[dict[str, Any]] = []
+    closed_count = 0
+
+    async def fake_generate_content(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return responses.pop(0)
+
+    async def fake_aclose() -> None:
+        nonlocal closed_count
+        closed_count += 1
+
+    fake_client = SimpleNamespace(
+        aio=SimpleNamespace(
+            models=SimpleNamespace(generate_content=fake_generate_content),
+            aclose=fake_aclose,
+        )
+    )
+    monkeypatch.setattr(work.google, "get_client", lambda _m: fake_client)
+
+    emp = hr.create_employee(
+        model_name="gemini-4-neon", avatar_id=0, audition_batch_id="g1"
+    )
+    emp.status = "active"
+    emp.name = "Neon"
+    emp.role_title = "Researcher"
+    hr.save_employee(emp)
+
+    resp1, spend1 = await work.get_response(
+        emp, [{"role": "user", "content": "Hello Neon."}]
+    )
+    assert resp1.output_text == "First direct Gemini reply."
+    # 100k input @ $3/M ($0.30) + 10k output @ $15/M ($0.15) = $0.45
+    assert spend1 == pytest.approx(0.45)
+    assert closed_count == 1
+    assert calls[0]["model"] == "gemini-4-neon"
+    assert calls[0]["config"].system_instruction == emp.instructions
+
+    # Turn 2 replays persisted history.json and preserves thought_signature in google_parts.
+    hist = work.get_history(emp)
+    assert hist[-1].get("google_parts")
+    hist.append({"role": "user", "content": "Follow up."})
+    resp2, _spend2 = await work.get_response(emp, hist)
+    assert resp2.output_text == "Second reply with context."
+    assert closed_count == 2
+    replayed_model_parts = calls[1]["contents"][1].parts
+    assert replayed_model_parts[0].thought_signature == sig

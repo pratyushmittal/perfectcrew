@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Mapping, Sequence
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from callable_ai import Tool, format_docstring, get_client, partial_with_doc
+from callable_ai import (
+    AIModel,
+    Tool,
+    format_docstring,
+    get_client,
+    google,
+    partial_with_doc,
+)
 from callable_ai import get_response as _callable_get_response
 from callable_ai import get_structured_response as _callable_get_structured_response
 from openai.types.responses import ParsedResponse, Response, ResponseInputParam
@@ -38,6 +45,8 @@ __all__ = [
 # - `timestamp`: stamped by `_serialize_item` the first time each history item is saved.
 # - `response_id`, `usage`: stamped by `get_response` onto the final assistant item from the API `Response`.
 # - `parsed_arguments` (and `parsed` inside `content` parts): attached client-side by `client.responses.parse(...)`.
+# Note: `google_parts` and `synthetic_call_id` are intentionally NOT stripped here—`callable_ai.google`
+# relies on them to replay Gemini `thought_signature`s and tool calls accurately across turns.
 _STRIPPED_RESPONSE_KEYS = {
     "is_automated",
     "is_compaction",
@@ -321,6 +330,19 @@ def _build_employee_tools(employee: Employee) -> list[Tool]:
     return employee_tools
 
 
+@asynccontextmanager
+async def _open_model_client(ai_model: AIModel) -> AsyncGenerator[Any, None]:
+    if ai_model.provider == "google":
+        client = google.get_client(ai_model)
+        try:
+            yield client
+        finally:
+            await client.aio.aclose()
+    else:
+        async with get_client(ai_model) as client:
+            yield client
+
+
 async def get_response[T: BaseModel](
     employee: Employee,
     history: Sequence[Mapping[str, Any]],
@@ -357,9 +379,15 @@ async def get_response[T: BaseModel](
                 _optimize_llm_input(base_history, employee),
             )
 
-            async with get_client(ai_model) as client:
-                gen = (
-                    _callable_get_structured_response(
+            is_google = ai_model.provider == "google"
+            async with _open_model_client(ai_model) as client:
+                if text_format is not None:
+                    call_structured = (
+                        google.get_structured_response
+                        if is_google
+                        else _callable_get_structured_response
+                    )
+                    gen = call_structured(
                         client=client,
                         ai_model=ai_model,
                         input=live_input,
@@ -369,8 +397,11 @@ async def get_response[T: BaseModel](
                         prompt_cache_key=employee.id,
                         instructions=instructions,
                     )
-                    if text_format is not None
-                    else _callable_get_response(
+                else:
+                    call_plain = (
+                        google.get_response if is_google else _callable_get_response
+                    )
+                    gen = call_plain(
                         client=client,
                         ai_model=ai_model,
                         input=live_input,
@@ -379,7 +410,6 @@ async def get_response[T: BaseModel](
                         prompt_cache_key=employee.id,
                         instructions=instructions,
                     )
-                )
                 async with aclosing(gen) as stream:
                     async for event in stream:
                         # Serialize only newly appended items so earlier tool calls keep their own timestamp.

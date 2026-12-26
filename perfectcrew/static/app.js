@@ -375,7 +375,7 @@ function perfectCrewApp() {
     notice: "",
 
     config: null,
-    settingsDraft: { openrouterKey: "", openaiKey: "", about: "" },
+    settingsDraft: { openrouterKey: "", openaiKey: "", geminiKey: "", about: "" },
     employees: [],
 
     brief: { job_description: "", current_struggle: "", success_definition: "" },
@@ -536,7 +536,7 @@ function perfectCrewApp() {
 
     hasAnyApiKey() {
       const configured = this.config?.configured || {};
-      return Boolean(configured.openrouter || configured.openai);
+      return Boolean(configured.openrouter || configured.openai || configured.gemini);
     },
 
     hasAbout() {
@@ -1168,6 +1168,7 @@ function perfectCrewApp() {
       this.settingsDraft = {
         openrouterKey: "",
         openaiKey: "",
+        geminiKey: "",
         about: cfg.about || "",
       };
       this.$refs.settings?.showModal();
@@ -1180,6 +1181,7 @@ function perfectCrewApp() {
           body: JSON.stringify({
             openrouter_api_key: this.settingsDraft.openrouterKey,
             openai_api_key: this.settingsDraft.openaiKey,
+            gemini_api_key: this.settingsDraft.geminiKey,
             about: this.settingsDraft.about,
           }),
         });
