@@ -356,6 +356,23 @@ const ADD_DEFAULTS = {
   browser: { name: "", url: "" },
 };
 
+const STATUS_LABELS = {
+  working: "Working…",
+  attention: "Needs attention",
+  onboarding: "Needs setup",
+  error: "Error",
+  active: "Active",
+};
+
+function makeSlugId(name, prefix) {
+  return (
+    String(name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "") || `${prefix}_${Math.random().toString(36).slice(2, 6)}`
+  );
+}
+
 function formatBlockquote(text) {
   return String(text || "")
     .trim()
@@ -425,7 +442,7 @@ function perfectCrewApp() {
       await Promise.all([this.loadConfig(), this.loadEmployees()]);
       setInterval(() => this.pollBackground(), 4000);
       document.addEventListener("mousedown", (event) => {
-        if (event.target?.closest?.(".quote-popover")) return;
+        if (this.view !== "employee" || event.target?.closest?.(".quote-popover")) return;
         selecting = true;
         this.quoteBtn = null;
       });
@@ -633,11 +650,7 @@ function perfectCrewApp() {
     },
 
     statusLabel(status) {
-      if (status === "working") return "Working…";
-      if (status === "attention") return "Needs attention";
-      if (status === "onboarding") return "Needs setup";
-      if (status === "error") return "Error";
-      return "Active";
+      return STATUS_LABELS[status] || STATUS_LABELS.active;
     },
 
     hasAnyApiKey() {
@@ -734,7 +747,7 @@ function perfectCrewApp() {
       if (!this.hasAnyApiKey() || !this.hasAbout()) {
         this.openSettings();
         this.error = !this.hasAnyApiKey()
-          ? "Please add an OpenRouter or OpenAI API key in Settings first."
+          ? "Please add an API key in Settings first."
           : "Please add a short 'About your organisation' description in Settings first.";
         return;
       }
@@ -799,6 +812,7 @@ function perfectCrewApp() {
 
     switchDetailTab(tab) {
       if (this.detailTab === tab) return;
+      this.quoteBtn = null;
       this.detailTab = tab;
       if (tab === "chat") {
         this.syncChatPosition({ opening: true });
@@ -881,6 +895,7 @@ function perfectCrewApp() {
       this.error = "";
       this.notice = "";
       this.adding = "";
+      this.quoteBtn = null;
       this.view = "permissions";
     },
 
@@ -905,28 +920,29 @@ function perfectCrewApp() {
       }
     },
 
+    finishAddPermission() {
+      this.adding = "";
+      this.draft = {};
+      this.savePermissions(true);
+    },
+
     addCustomDir() {
       if (!this.draft.label?.trim() || !this.draft.path?.trim()) return;
       this.activeEmployee.permissions.directories.push({
-        id: "dir_" + Math.random().toString(36).slice(2, 7),
+        id: makeSlugId("", "dir"),
         label: this.draft.label.trim(),
         why_needed: "Added manually",
         access_mode: this.draft.access_mode || "read",
         path: this.draft.path.trim(),
         granted: true,
       });
-      this.adding = "";
-      this.draft = {};
-      this.savePermissions(true);
+      this.finishAddPermission();
     },
 
     addCustomMcp() {
       if (!this.draft.name?.trim()) return;
-      const id =
-        this.draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") ||
-        ("mcp_" + Math.random().toString(36).slice(2, 6));
       this.activeEmployee.permissions.mcp_servers.push({
-        id,
+        id: makeSlugId(this.draft.name, "mcp"),
         name: this.draft.name.trim(),
         why_needed: "Added manually",
         url: (this.draft.url || "").trim(),
@@ -936,29 +952,20 @@ function perfectCrewApp() {
         discovered_tools: [],
         last_error: "",
       });
-      this.adding = "";
-      this.draft = {};
-      this.savePermissions(true);
+      this.finishAddPermission();
     },
 
     addCustomBrowserLogin() {
       if (!this.draft.name?.trim() || !this.draft.url?.trim()) return;
-      const id =
-        this.draft.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") ||
-        ("site_" + Math.random().toString(36).slice(2, 6));
-      if (!this.activeEmployee.permissions.browser_logins) {
-        this.activeEmployee.permissions.browser_logins = [];
-      }
+      this.activeEmployee.permissions.browser_logins ||= [];
       this.activeEmployee.permissions.browser_logins.push({
-        id,
+        id: makeSlugId(this.draft.name, "site"),
         name: this.draft.name.trim(),
         url: this.draft.url.trim(),
         why_needed: "Added manually",
         granted: false,
       });
-      this.adding = "";
-      this.draft = {};
-      this.savePermissions(true);
+      this.finishAddPermission();
     },
 
     async removePermission(group, id) {
@@ -1114,36 +1121,29 @@ function perfectCrewApp() {
       });
     },
 
-    async triggerManualCheckin() {
+    async runEmployeeAction(action, noticeSuffix) {
       const empId = this.activeEmployee?.id;
       if (!empId || this.isActiveBusy()) return;
       this.notice = "";
-      await this.runBusy(`checkin:${empId}`, async () => {
-        const data = await this.api(`/api/employees/${empId}/checkin`, {
+      await this.runBusy(`${action}:${empId}`, async () => {
+        const data = await this.api(`/api/employees/${empId}/${action}`, {
           method: "POST",
         });
         if (this.activeEmployee?.id === empId) {
           this.activeEmployee = data.employee;
         }
-        this.notice = `${data.employee.name} is running a fresh check-in…`;
+        this.notice = `${data.employee.name} ${noticeSuffix}`;
         await this.loadEmployees();
       });
     },
 
+    async triggerManualCheckin() {
+      await this.runEmployeeAction("checkin", "is running a fresh check-in…");
+    },
+
     async compactActiveChat() {
-      const empId = this.activeEmployee?.id;
-      if (!empId || this.isActiveBusy() || !this.activeMessages.length) return;
-      this.notice = "";
-      await this.runBusy(`compact:${empId}`, async () => {
-        const data = await this.api(`/api/employees/${empId}/compact`, {
-          method: "POST",
-        });
-        if (this.activeEmployee?.id === empId) {
-          this.activeEmployee = data.employee;
-        }
-        this.notice = `${data.employee.name} is compacting chat history…`;
-        await this.loadEmployees();
-      });
+      if (!this.activeMessages.length) return;
+      await this.runEmployeeAction("compact", "is compacting chat history…");
     },
 
     async dismissAttention() {
@@ -1356,6 +1356,7 @@ function perfectCrewApp() {
 
     openSettings() {
       this.error = "";
+      this.quoteBtn = null;
       const cfg = this.config || {};
       this.settingsDraft = {
         openrouterKey: "",
@@ -1397,11 +1398,7 @@ function perfectCrewApp() {
     },
 
     statusPillClass(status) {
-      if (status === "working") return "pill pill-working";
-      if (status === "attention") return "pill pill-attention";
-      if (status === "onboarding") return "pill pill-onboarding";
-      if (status === "error") return "pill pill-error";
-      return "pill pill-active";
+      return `pill pill-${status in STATUS_LABELS ? status : "active"}`;
     },
   };
 }

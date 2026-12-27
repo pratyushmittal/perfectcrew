@@ -397,7 +397,7 @@ body:not(.inside) .layout-switch button[aria-pressed="true"] { background: #115f
 }
 .panel { animation: arrive .25s ease-out; }
 
-.stepbar, .modal-header, .perm-row-top, .perm-group-header, .schedule, .schedule-row, .chat-header {
+.stepbar, .modal-header, .perm-row-top, .perm-group-header {
   display: flex;
   justify-content: space-between;
   gap: 14px;
@@ -519,15 +519,15 @@ textarea { resize: vertical; min-height: 82px; }
 .welcome p { color: var(--ink-soft); margin-top: 8px; }
 .perm-group { border-top: 1px solid var(--border); padding: 20px 0; }
 .perm-group-header { margin-bottom: 12px; }
-.perm-group-title, .schedule h3 { font-size: 18px; display: flex; gap: 10px; align-items: center; }
-.perm-group-title .icon, .schedule .icon { width: 19px; height: 19px; }
+.perm-group-title { font-size: 18px; display: flex; gap: 10px; align-items: center; }
+.perm-group-title .icon { width: 19px; height: 19px; }
 .perm-row { padding: 16px; background: var(--bg); border-radius: 16px; }
 .perm-row + .perm-row { margin-top: 10px; }
 .perm-name { font-weight: 610; }
 .perm-name .pill:not(.pill-active) { background: #fff; }
 .perm-why { font-size: 14px; color: var(--ink-soft); margin-top: 4px; }
-.perm-controls, .folder-fields { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
-.folder-fields { display: grid; grid-template-columns: 1fr 1.5fr 140px; margin: 0; }
+.perm-controls { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.folder-fields { display: grid; grid-template-columns: 1fr 1.5fr 140px; align-items: center; gap: 10px; }
 .site-fields { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
 .perm-row label { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .perm-row button { flex: none; }
@@ -897,7 +897,7 @@ dialog::backdrop {
   backdrop-filter: blur(10px);
 }
 body:has(dialog[open]) main { overflow: hidden; }
-body:has(dialog[open]) .toast { display: none; }
+body:has(dialog[open]) :is(.toast, .quote-popover) { display: none; }
 dialog h2 { font-size: 28px; }
 dialog > p { margin: 12px 0 24px; color: var(--ink-soft); }
 .modal-header { margin-bottom: 18px; }
