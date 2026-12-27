@@ -51,16 +51,17 @@
 
   <main x-cloak>
     <!-- 1. SCENE VIEW -->
-    <section class="stage" x-show="view === 'office' && officeLayout === 'scene'" :aria-label="currentScene().name">
+    <section class="stage" x-ref="stage" x-show="view === 'office' && officeLayout === 'scene'" :aria-label="currentScene().name">
       <img class="stage-bg" :src="'/static/scenes/' + currentScene().id + '.webp'" draggable="false" :alt="currentScene().name" />
 
       <template x-for="item in sceneCast()" :key="item.person.id">
         <button
           class="scene-actor"
-          :class="{ upper: item.upper }"
+          :class="{ upper: item.upper, 'is-dragging': draggingActorId === item.person.id }"
           :style="item.style"
           :data-status="item.person.status || 'active'"
-          @click="openEmployee(item.person)"
+          @pointerdown="startActorDrag(item, $event)"
+          @click="onActorClick(item.person)"
           :aria-label="item.person.name + ', ' + item.person.role_title"
         >
           <span class="scene-shadow"></span>
@@ -682,6 +683,7 @@
                     <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#image"/></svg>
                   </button>
                   <textarea
+                    x-ref="chatInput"
                     x-model="activeChatDraft().text"
                     rows="1"
                     :disabled="isActiveBusy()"
@@ -702,7 +704,7 @@
 
             <!-- Journal Tab -->
             <template x-if="detailTab === 'blog'">
-              <div class="journal" tabindex="0">
+              <div class="journal" tabindex="0" @scroll="quoteBtn = null">
                 <div class="journal-empty" x-show="activeBlogEntries.length === 0">
                   <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#notebook-pen"/></svg>
                   <h2 x-text="activeEmployee.name + '’s journal'"></h2>
@@ -717,6 +719,20 @@
                 </template>
               </div>
             </template>
+
+            <button
+              type="button"
+              class="quote-popover"
+              x-show="quoteBtn"
+              x-cloak
+              :class="{ below: quoteBtn?.below }"
+              :style="quoteBtn ? `left:${quoteBtn.x}px;top:${quoteBtn.y}px` : ''"
+              @mousedown.prevent
+              @click="insertQuote()"
+            >
+              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#quote"/></svg>
+              <span>Quote</span>
+            </button>
           </div>
 
           <aside class="profile">

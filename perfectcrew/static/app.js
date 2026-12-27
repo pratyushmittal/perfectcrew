@@ -356,8 +356,33 @@ const ADD_DEFAULTS = {
   browser: { name: "", url: "" },
 };
 
+function formatBlockquote(text) {
+  return String(text || "")
+    .trim()
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+function selectionElement(node) {
+  return node?.nodeType === 1 ? node : node?.parentElement || null;
+}
+
+function loadSavedSceneSpots() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("perfectcrew.sceneSpots") || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
 function perfectCrewApp() {
   let openEmployeeSeq = 0;
+  let selecting = false;
+  let dragState = null;
+  let skipActorClickUntil = 0;
   const savedScene = localStorage.getItem("perfectcrew.scene");
   const initialScene = SCENES.some((s) => s.id === savedScene) ? savedScene : "loft";
   const savedLayout = localStorage.getItem("perfectcrew.layout") === "roster" ? "roster" : "scene";
@@ -366,6 +391,8 @@ function perfectCrewApp() {
     view: "office", // office | hire | candidates | permissions | employee
     officeLayout: savedLayout, // scene | roster
     sceneId: initialScene,
+    sceneSpots: loadSavedSceneSpots(),
+    draggingActorId: null,
     rosterQuery: "",
     rosterStatus: "",
     detailTab: "chat", // chat | blog
@@ -392,10 +419,24 @@ function perfectCrewApp() {
     unreadIndex: null,
     chatAtBottom: true,
     hasNewBelow: false,
+    quoteBtn: null,
 
     async init() {
       await Promise.all([this.loadConfig(), this.loadEmployees()]);
       setInterval(() => this.pollBackground(), 4000);
+      document.addEventListener("mousedown", (event) => {
+        if (event.target?.closest?.(".quote-popover")) return;
+        selecting = true;
+        this.quoteBtn = null;
+      });
+      document.addEventListener("mouseup", () => {
+        if (!selecting) return;
+        selecting = false;
+        this.updateQuotePopover();
+      });
+      document.addEventListener("selectionchange", () => {
+        if (!selecting) this.updateQuotePopover();
+      });
     },
 
     isBusy(key) {
@@ -462,15 +503,80 @@ function perfectCrewApp() {
     },
 
     sceneCast() {
-      const spots = this.currentScene().spots;
+      const scene = this.currentScene();
+      const custom = this.sceneSpots[scene.id] || {};
       return this.employees.map((person, idx) => {
-        const [x, y] = spots[idx % spots.length];
+        const saved = custom[person.id];
+        const [x, y] =
+          Array.isArray(saved) && saved.length === 2
+            ? saved
+            : scene.spots[idx % scene.spots.length];
         return {
           person,
+          x,
+          y,
           upper: y < 40,
           style: `left:${x}%;top:${y}%;z-index:${Math.round(y)}`,
         };
       });
+    },
+
+    startActorDrag(item, event) {
+      if (event.button !== 0) return;
+      const stage = this.$refs.stage;
+      if (!stage) return;
+      const state = {
+        empId: item.person.id,
+        sceneId: this.sceneId,
+        startX: event.clientX,
+        startY: event.clientY,
+        origX: item.x,
+        origY: item.y,
+        stageRect: stage.getBoundingClientRect(),
+        moved: false,
+      };
+      dragState = state;
+
+      const onMove = (e) => {
+        if (dragState !== state) return;
+        const dx = e.clientX - state.startX;
+        const dy = e.clientY - state.startY;
+        if (!state.moved) {
+          if (Math.hypot(dx, dy) < 6) return;
+          state.moved = true;
+          this.draggingActorId = state.empId;
+        }
+        const { width, height } = state.stageRect;
+        if (!width || !height) return;
+        const nx = Math.round(Math.min(94, Math.max(6, state.origX + (dx / width) * 100)) * 10) / 10;
+        const ny = Math.round(Math.min(90, Math.max(20, state.origY + (dy / height) * 100)) * 10) / 10;
+        this.sceneSpots = {
+          ...this.sceneSpots,
+          [state.sceneId]: { ...(this.sceneSpots[state.sceneId] || {}), [state.empId]: [nx, ny] },
+        };
+      };
+
+      const onEnd = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+        if (dragState !== state) return;
+        if (state.moved) {
+          localStorage.setItem("perfectcrew.sceneSpots", JSON.stringify(this.sceneSpots));
+          skipActorClickUntil = Date.now() + 250;
+        }
+        dragState = null;
+        this.draggingActorId = null;
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+
+    onActorClick(person) {
+      if (Date.now() < skipActorClickUntil) return;
+      this.openEmployee(person);
     },
 
     filteredDirectory() {
@@ -611,6 +717,7 @@ function perfectCrewApp() {
       this.error = "";
       this.notice = "";
       this.adding = "";
+      this.quoteBtn = null;
       this.view = "office";
       this.loadEmployees();
     },
@@ -701,6 +808,13 @@ function perfectCrewApp() {
     handleEscape(event) {
       if (event.defaultPrevented) return;
       if (document.querySelector("dialog[open]")) return;
+
+      if (this.quoteBtn) {
+        event.preventDefault();
+        this.quoteBtn = null;
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
 
       const active = document.activeElement;
       if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
@@ -1056,6 +1170,16 @@ function perfectCrewApp() {
         await this.api(`/api/employees/${id}`, { method: "DELETE" });
         localStorage.removeItem("perfectcrew.chatRead." + id);
         delete this.chatDrafts[id];
+        let spotsChanged = false;
+        for (const sceneMap of Object.values(this.sceneSpots)) {
+          if (sceneMap && id in sceneMap) {
+            delete sceneMap[id];
+            spotsChanged = true;
+          }
+        }
+        if (spotsChanged) {
+          localStorage.setItem("perfectcrew.sceneSpots", JSON.stringify(this.sceneSpots));
+        }
         this.activeEmployee = null;
         this.activeMessages = [];
         this.activeBlogEntries = [];
@@ -1127,7 +1251,75 @@ function perfectCrewApp() {
       }
     },
 
+    updateQuotePopover() {
+      if (this.view !== "employee" || !this.activeEmployee) {
+        this.quoteBtn = null;
+        return;
+      }
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) {
+        this.quoteBtn = null;
+        return;
+      }
+      const text = sel.toString().trim();
+      if (!text) {
+        this.quoteBtn = null;
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const startEl = selectionElement(range.startContainer);
+      const endEl = selectionElement(range.endContainer);
+      if (
+        !startEl?.closest(".msg, .user-message, .blog-body") ||
+        startEl.closest("time, button") ||
+        !endEl?.closest(".reading-column, .journal")
+      ) {
+        this.quoteBtn = null;
+        return;
+      }
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+      const rect = rects[0] || range.getBoundingClientRect();
+      if (!rect || (!rect.width && !rect.height)) {
+        this.quoteBtn = null;
+        return;
+      }
+      const pad = 56;
+      const x = Math.min(Math.max(rect.left + rect.width / 2, pad), window.innerWidth - pad);
+      const below = rect.top < 56;
+      this.quoteBtn = { text, x, y: below ? rect.bottom : rect.top, below };
+    },
+
+    async insertQuote() {
+      const selected = this.quoteBtn?.text;
+      if (!selected || !this.activeEmployee) return;
+      const quoted = formatBlockquote(selected);
+      const draft = this.activeChatDraft();
+      const existing = draft.text || "";
+      const prefix = existing
+        ? existing.endsWith("\n\n")
+          ? existing
+          : existing.endsWith("\n")
+            ? `${existing}\n`
+            : `${existing}\n\n`
+        : "";
+      draft.text = `${prefix}${quoted}\n\n`;
+      this.quoteBtn = null;
+      window.getSelection()?.removeAllRanges();
+      if (this.detailTab !== "chat") {
+        this.detailTab = "chat";
+      }
+      await this.$nextTick();
+      const input = this.$refs.chatInput;
+      if (input && !input.disabled) {
+        input.focus();
+        const pos = draft.text.length;
+        input.setSelectionRange(pos, pos);
+        input.scrollTop = input.scrollHeight;
+      }
+    },
+
     onChatScroll() {
+      this.quoteBtn = null;
       const feed = this.$refs.chatFeed;
       const empId = this.activeEmployee?.id;
       if (!feed || !empId) return;

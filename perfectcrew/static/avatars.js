@@ -41,11 +41,11 @@
     ["Red beanie & moustache",      "#ffc195", "#b04e2a", "knot",   "beanie moustache", "#38658c", "#f0583f"],
     ["Afro & gold glasses",         "#8e4c33", "#35252c", "afro",   "gold glasses",     "#ae492f", "#ffcd55"],
     ["Silver quiff & stubble",      "#de9162", "#e7e3d8", "pomp",   "stubble",          "#495282", "#f98665"],
-    ["Ponytail & coral ribbon",     "#f7b27e", "#813729", "bun",    "pony hoops",       "#5a806a", "#f46c52"],
-    ["Sun hat & moustache",         "#be7047", "#39222b", "knot",   "hat moustache",    "#90385b", "#feb757"],
-    ["Copper curls & head scarf",   "#ffcca2", "#c65b31", "curl",   "scarf freckles",   "#278579", "#ffd56a"],
-  ].map(([label, tone, locks, cut, details, cloth, trim]) => ({
-    label, tone, locks, cut, details, cloth, trim,
+    ["Party glam & cocktail",       "#eba474", "#271b24", "glam",   "hoops lips lashes star",  "#c8274b", "#ffd15c", "party"],
+    ["Beach bikini & shades",       "#d98d59", "#e8a642", "glam",   "shades flower lips lashes", "#13a8a0", "#ff6b6b", "bikini"],
+    ["Bombshell fitness coach",     "#c8794d", "#2a1e26", "bun",    "pony headband hoops lips lashes", "#e63e52", "#ffcf56", "dumbbell"],
+  ].map(([label, tone, locks, cut, details, cloth, trim, customHabit]) => ({
+    label, tone, locks, cut, details, cloth, trim, customHabit: customHabit || null,
   }));
 
   function headwear(details) {
@@ -56,9 +56,29 @@
         .join("");
     }
     if (has("pony")) {
+      const band = has("headband")
+        ? line("M50 56Q52 24 94 25Q122 26 131 47", 9, SHIRT) +
+          line("M54 54Q57 29 94 29Q118 30 128 46", 2.5, ACCENT)
+        : path("M46 45Q15 47 26 26Q34 23 46 35Q51 9 61 16Q72 26 46 45L32 70L27 63Z", "#fa694d");
       return (
-        path("M50 36Q6 6 15 66Q19 94 7 94Q38 109 40 67L53 50Z", HAIR) +
-        path("M46 45Q15 47 26 26Q34 23 46 35Q51 9 61 16Q72 26 46 45L32 70L27 63Z", "#fa694d")
+        path("M50 36Q6 6 15 66Q19 94 7 94Q38 109 40 67L53 50Z", HAIR) + band
+      );
+    }
+    if (has("flower")) {
+      return (
+        oval(54, 49, 9, 7, "#ff5e6c", INK, 2) +
+        oval(44, 57, 8, 7, "#ff5e6c", INK, 2) +
+        oval(53, 64, 8, 6, "#ff5e6c", INK, 2) +
+        oval(61, 57, 8, 7, "#ff5e6c", INK, 2) +
+        oval(53, 57, 4.5, 4.5, "#ffd452", INK, 1.8)
+      );
+    }
+    if (has("star")) {
+      return path(
+        "M55 36L58 43L65 44L60 49L61 56L55 52L49 56L50 49L45 44L52 43Z",
+        "#ffd859",
+        INK,
+        2
       );
     }
     if (has("braids")) {
@@ -115,21 +135,25 @@
     curl:   "M45 74Q31 67 38 55Q25 37 42 31Q44 13 64 19Q81 1 96 17Q118 6 124 23Q142 22 137 39Q149 56 126 55L118 48Q107 61 93 48Q82 57 68 48L60 76Z",
     bob:    "M44 88Q25 50 55 29Q78 6 115 25Q136 38 132 59Q107 58 91 39Q77 58 61 60Q68 89 49 106Z",
     fringe: "M43 92Q27 22 84 19Q137 14 135 59L111 58L105 47L103 59L70 59L65 49L59 92Z",
+    glam:   "M43 96Q18 46 53 22Q84 2 123 21Q149 38 135 75Q122 52 104 40Q87 58 61 58Q62 88 45 107Z",
   };
 
   function head(idx, habit) {
     const { cut, details } = FACES[idx];
     const has = (s) => details.includes(s);
     const wear = headwear(details);
-    const longHair = cut === "fringe" || cut === "bob";
+    const longHair = cut === "fringe" || cut === "bob" || cut === "glam";
     const tied = !wear && (cut === "bun" || cut === "knot");
 
     const behind =
       cut === "bald"
         ? ""
-        : longHair
-          ? path("M44 57Q46 21 88 21Q134 18 134 63L141 107Q87 124 36 107Z", HAIR)
-          : oval(87, 56, 44, 38, HAIR, INK);
+        : cut === "glam"
+          ? path("M37 56Q42 15 90 14Q142 15 143 62Q156 95 142 118Q126 113 116 104Q89 102 64 105Q48 117 31 114Q21 91 37 56Z", HAIR) +
+            line("M37 86Q33 98 41 106M139 84Q144 96 135 106", 2.5, "#ffffff33")
+          : longHair
+            ? path("M44 57Q46 21 88 21Q134 18 134 63L141 107Q87 124 36 107Z", HAIR)
+            : oval(87, 56, 44, 38, HAIR, INK);
 
     const bun = tied
       ? group(
@@ -141,19 +165,37 @@
       : "";
 
     const expressive = idx % 3 === 0;
+    const lashes = has("lashes");
     const eyes = [81, 115]
-      .map((x) => oval(x, 73, 6, 5, PAPER) + oval(x + 1, 73, 3.8, 4.9, INK) + oval(x + 2, 71, 1.3, 1.3, "white"))
+      .map(
+        (x, i) =>
+          oval(x, 73, 6.2, 5.2, PAPER) +
+          oval(x + 1, 73, 3.8, 4.9, INK) +
+          oval(x + 2, 71, 1.4, 1.4, "white") +
+          (lashes
+            ? line(
+                i === 0
+                  ? `M${x - 6} 70Q${x} 66 ${x + 6} 70M${x - 6} 70l-4 -3`
+                  : `M${x - 6} 70Q${x} 66 ${x + 6} 70M${x + 6} 70l4 -3`,
+                2.6
+              )
+            : "")
+      )
       .join("");
 
     const frame = has("gold") ? "#ffcc51" : has("cat") ? "#ab2147" : INK;
-    const glasses = has("glasses")
-      ? line("M55 67L66 70M95 70Q98 67 101 70M128 69L133 67", 4, frame) +
-        (has("cat")
-          ? path("M62 62Q88 63 95 69Q96 87 80 84Q67 84 62 62ZM101 69Q108 63 134 62Q129 84 116 84Q100 87 101 69Z", "#ffffff1f", frame, 4)
-          : [81, 115]
-              .map((x) => oval(x, 72, 14, 13, "#ffffff10", frame, 4) + line(`M${x - 9} 69l4 -5`, 2.5, "#ffffffbd"))
-              .join(""))
-      : "";
+    const glasses = has("shades")
+      ? line("M56 67L65 69M95 69Q98 66 101 69M129 68L133 67", 3.8, "#f4b844") +
+        path("M60 62Q89 61 96 69Q95 85 79 83Q64 82 60 62ZM100 69Q107 61 136 62Q132 82 117 83Q101 85 100 69Z", "#25212b", "#f4b844", 3) +
+        line("M68 68l7 -3M108 68l7 -3", 2.5, "#ffffffb5")
+      : has("glasses")
+        ? line("M55 67L66 70M95 70Q98 67 101 70M128 69L133 67", 4, frame) +
+          (has("cat")
+            ? path("M62 62Q88 63 95 69Q96 87 80 84Q67 84 62 62ZM101 69Q108 63 134 62Q129 84 116 84Q100 87 101 69Z", "#ffffff1f", frame, 4)
+            : [81, 115]
+                .map((x) => oval(x, 72, 14, 13, "#ffffff10", frame, 4) + line(`M${x - 9} 69l4 -5`, 2.5, "#ffffffbd"))
+                .join(""))
+        : "";
 
     const beard = has("beard")
       ? path("M59 74Q68 93 92 85Q108 80 126 86Q124 111 101 111Q65 113 59 74", HAIR)
@@ -202,10 +244,12 @@
           group(
             "brows",
             line(
-              expressive
-                ? "M72 63q8 -9 15 -4M108 63q7 -4 13 -1"
-                : "M73 62q7 -5 13 -1M108 61q7 -4 12 0",
-              idx % 2 ? 3 : 4.5
+              lashes
+                ? "M72 62Q80 56 88 60M107 60Q115 56 123 62"
+                : expressive
+                  ? "M72 63q8 -9 15 -4M108 63q7 -4 13 -1"
+                  : "M73 62q7 -5 13 -1M108 61q7 -4 12 0",
+              lashes ? 2.8 : idx % 2 ? 3 : 4.5
             )
           ) +
           group("blink", group("gaze", eyes)) +
@@ -214,13 +258,17 @@
           line(idx % 2 ? "M98 79q5 4 8 -1" : "M99 71l6 8 -7 2", 2.4, "#783529") +
           group(
             "mouth",
-            expressive
-              ? path("M89 88Q99 92 110 86Q105 101 94 94Z", PAPER, INK, 2.4)
-              : line(
-                  idx % 2 ? "M92 89Q99 96 108 88" : "M96 92Q105 93 108 88",
-                  2.8,
-                  has("beard") && cut !== "bald" ? PAPER : INK
-                )
+            has("lips")
+              ? path("M87 88Q94 83 99 87Q105 83 112 88Q105 99 94 96Z", "#d6294b", INK, 2.2) +
+                line("M93 90Q99 92 106 89", 2.1, PAPER) +
+                oval(104, 93, 2, 1, "#ffffffaa")
+              : expressive
+                ? path("M89 88Q99 92 110 86Q105 101 94 94Z", PAPER, INK, 2.4)
+                : line(
+                    idx % 2 ? "M92 89Q99 96 108 88" : "M96 92Q105 93 108 88",
+                    2.8,
+                    has("beard") && cut !== "bald" ? PAPER : INK
+                  )
           ) +
           facial +
           phones
@@ -276,7 +324,135 @@
   }
 
   const arm = (d) => line(d, 23) + line(d, 17, SHIRT);
-  const hand = (x, y) => oval(x, y, 10, 8, SKIN, INK);
+  const slimArm = (d) => line(d, 17) + line(d, 11.5, SKIN);
+  const hand = (x, y) => oval(x, y, 8.5, 7, SKIN, INK);
+
+  function customAvatar(idx, habit) {
+    const neck = path("M82 94V109Q90 116 99 109V94", SKIN);
+
+    if (habit === "party") {
+      // Long sleek legs with hip-popped stance + strappy crimson stilettos
+      const glamLegs =
+        path("M72 162Q68 188 70 212H82Q85 190 89 166Z", SKIN) +
+        path("M93 166Q100 190 107 212H118Q114 188 109 162Z", SKIN) +
+        path("M67 209L83 209L86 221H65Z", SHIRT) +
+        path("M106 209L119 209L132 221H105Z", SHIRT) +
+        line("M68 214H83M107 214H125M70 205l10 4M108 205l10 4", 2, ACCENT);
+      // Hourglass sweetheart off-shoulder ruby mini-dress with gold trim & subtle thigh slit
+      const dress =
+        path("M66 111Q90 105 114 111L112 126H68Z", SKIN) +
+        path("M66 116Q78 123 90 116Q102 123 114 116Q115 129 106 141Q118 153 119 169Q104 173 98 164L95 172Q74 175 61 169Q63 153 74 141Q65 129 66 116Z", SHIRT) +
+        path("M69 120Q77 142 93 171Q73 174 62 168Q64 153 74 141Z", SHADE, "none") +
+        // Off-shoulder draped sleeves + gold sweetheart trim + waist accent + gold choker
+        path("M59 117Q65 112 72 117L70 126Q62 125 58 122Z", SHIRT) +
+        path("M108 117Q115 112 121 117L122 122Q118 125 110 126Z", SHIRT) +
+        line("M68 118Q78 124 90 117Q102 124 112 118", 2.8, ACCENT) +
+        line("M74 141Q90 146 106 141", 4, ACCENT) +
+        neck +
+        line("M83 107Q90 112 98 107", 3, ACCENT);
+      // Left hand sassy on hip, right arm raising sparkling pink martini glass
+      const hipArm = slimArm("M64 121Q45 135 67 144") + hand(69, 144);
+      const glass = group(
+        "toast-glass",
+        slimArm("M116 121Q138 132 145 107") +
+          path("M126 76H164L145 98Z", PAPER, INK, 2.4) +
+          path("M131 82H159L145 97Z", "#ff668a", "none") +
+          line("M145 98V115M136 115H154", 2.8) +
+          oval(152, 81, 4.2, 4.2, "#d62839", INK, 1.8) +
+          line("M148 72L155 83", 2, ACCENT) +
+          hand(145, 108)
+      );
+      const sparkles = group(
+        "sparkle",
+        path("M164 62L166 68L172 70L166 72L164 78L162 72L156 70L162 68Z", "#ffd859", "none") +
+          path("M28 84L30 89L35 91L30 93L28 98L26 93L21 91L26 89Z", "#ffd859", "none") +
+          oval(174, 92, 3, 3, "#ff7aa2")
+      );
+      return glamLegs + group("breathe", dress + head(idx, habit) + hipArm + glass + sparkles);
+    }
+
+    if (habit === "bikini") {
+      // Sun-kissed sculpted legs + beach sandals
+      const beachLegs =
+        path("M71 160Q65 186 67 212H80Q84 188 89 165Z", SKIN) +
+        path("M93 165Q101 188 107 212H120Q117 186 110 160Z", SKIN) +
+        path("M65 212H84Q88 218 82 220H63Z", ACCENT) +
+        path("M105 212H126Q131 218 124 220H104Z", ACCENT) +
+        line("M67 212Q74 205 81 212M108 212Q116 205 123 212", 2.5, SHIRT);
+      // Hourglass sun-kissed torso + sculpted turquoise string bikini with gold ring
+      const torso =
+        path("M69 111Q90 105 111 111Q112 126 104 140Q117 151 113 163Q90 172 67 163Q63 151 76 140Q68 126 69 111Z", SKIN) +
+        path("M71 115Q77 132 76 140Q66 151 69 162L67 162Q63 151 76 140Q68 126 70 115Z", SHADE, "none") +
+        // Halter straps & sweetheart triangle cups + center gold ring
+        line("M77 119L84 106M103 119L96 106", 2.8, SHIRT) +
+        path("M69 130Q76 114 89 128Q90 129 91 128Q104 114 111 130Q101 135 90 131Q79 135 69 130Z", SHIRT) +
+        oval(90, 129, 3, 3, "none", "#ffd25a", 2.4) +
+        // Waist contour + belly button + tie-side bikini bottoms
+        oval(90, 144, 1.5, 2.2, "#8f4e30") +
+        path("M67 150Q90 156 113 150Q111 163 90 170Q69 163 67 150Z", SHIRT) +
+        line("M66 151l-7 5m7 -5 -5 8M114 151l7 5m-7 -5 5 8", 2.2, SHIRT) +
+        neck;
+      const hipArm = slimArm("M69 116Q46 135 67 148") + hand(69, 148);
+      const drink = group(
+        "toast-glass",
+        slimArm("M111 116Q136 136 144 118") +
+          oval(148, 114, 14, 15, "#7b4c2d", INK, 2.6) +
+          oval(148, 102, 11, 3.8, "#fff6dc", INK, 2) +
+          line("M148 101L154 83L162 81", 2.8, ACCENT) +
+          path("M133 88Q142 75 152 86Z", "#ff6b6b", INK, 2) +
+          line("M142 83L145 101", 2, PAPER) +
+          hand(141, 118)
+      );
+      const glint = group(
+        "sparkle",
+        path("M164 65L166 70L171 72L166 74L164 79L162 74L157 72L162 70Z", "#ffe066", "none")
+      );
+      return beachLegs + group("breathe", torso + head(idx, habit) + hipArm + drink + glint);
+    }
+
+    // Bombshell fitness coach (sculpted athletic hourglass + biker shorts + dumbbell curls)
+    const gymLegs =
+      // Toned bare calves + high-waisted charcoal biker shorts with coral side stripe + trainers
+      path("M70 168Q66 190 68 208H80Q83 190 87 170Z", SKIN) +
+      path("M93 170Q99 190 105 208H117Q115 190 110 168Z", SKIN) +
+      path("M68 147Q90 144 112 147Q117 161 114 176L97 177L90 164L83 177L66 176Q63 161 68 147Z", "#2b3242") +
+      line("M68 152L67 172M112 152L113 172", 3.5, SHIRT) +
+      line("M68 150Q90 153 112 150", 2.4, ACCENT) +
+      // Crisp ankle socks + sporty trainers
+      path("M68 201H80V209H68Z", PAPER, INK, 2) +
+      path("M105 201H117V209H105Z", PAPER, INK, 2) +
+      path("M63 207H83Q90 212 86 219H60Z", PAPER) +
+      path("M103 207H123Q133 212 129 219H102Z", PAPER) +
+      line("M62 215H85M103 215H128", 3.5, SHIRT);
+    const fitnessTorso =
+      path("M69 111Q90 105 111 111Q112 125 104 139L112 148H68L76 139Q68 125 69 111Z", SKIN) +
+      // Sculpted sweetheart athletic sports bra
+      path("M74 108H81L84 122H72Z", SHIRT) +
+      path("M99 108H106L108 122H96Z", SHIRT) +
+      path("M69 119Q80 125 90 121Q100 125 111 119L109 132Q90 136 71 132Z", SHIRT) +
+      line("M71 131Q90 135 109 131", 3, ACCENT) +
+      // Subtle toned waist & abs contour
+      line("M90 136v7M84 139q2 2 0 4M96 139q-2 2 0 4", 1.5, "#8c4a2e66") +
+      neck;
+    const dumbbell = (x, y) =>
+      line(`M${x - 15} ${y}H${x + 15}`, 6, "#8c96a4") +
+      path(`M${x - 20} ${y - 11}h9v22h-9Z`, "#303644", INK, 2.5) +
+      path(`M${x + 11} ${y - 11}h9v22h-9Z`, "#303644", INK, 2.5) +
+      line(`M${x - 15.5} ${y - 7}v14M${x + 15.5} ${y - 7}v14`, 2.4, ACCENT);
+    const leftCurl = group(
+      "curl-left",
+      slimArm("M69 116Q49 138 47 118") + dumbbell(46, 114) + hand(46, 114)
+    );
+    const rightCurl = group(
+      "curl-right",
+      slimArm("M111 116Q136 134 144 106") + dumbbell(144, 102) + hand(144, 102)
+    );
+    const energy = group(
+      "sparkle",
+      line("M161 81l8 -5M164 91l9 -1M28 96l-7 -5", 3, ACCENT)
+    );
+    return gymLegs + group("breathe", fitnessTorso + head(idx, habit) + leftCurl + rightCurl + energy);
+  }
 
   function accessories(habit) {
     const sleeve = arm("M116 119Q128 128 123 146");
@@ -361,21 +537,26 @@
 
   function renderAvatar(avatarId, status = "active", closeUp = false) {
     const idx = ((Number(avatarId) || 0) % FACES.length + FACES.length) % FACES.length;
-    const habit = HABITS[idx % HABITS.length];
-    const { tone, locks, cloth, trim } = FACES[idx];
-    const mirror = habit === "sip" || habit === "photo" || (idx >= 6 && habit === "write");
+    const { tone, locks, cloth, trim, customHabit } = FACES[idx];
+    const habit = customHabit || HABITS[idx % HABITS.length];
+    const mirror = !customHabit && (habit === "sip" || habit === "photo" || (idx >= 6 && habit === "write"));
     const jacket = habit === "type" || habit === "photo";
     const speed = status === "working" ? 0.64 : 1;
 
-    const body =
-      path("M55 153Q50 108 75 103H108Q128 106 123 155Q92 165 55 153Z", SHIRT) +
-      path("M57 152L68 118Q66 152 121 151L120 156Q84 163 57 152", SHADE, "none") +
-      (jacket
-        ? path("M75 106L93 158H112L110 104", PAPER) + line("M70 111l5 12 -4 4 13 18", 2)
-        : line("M78 108Q92 122 105 108", 4, ACCENT)) +
-      path("M79 94V108Q89 118 103 107V94", SKIN);
+    let art;
+    if (customHabit) {
+      art = customAvatar(idx, habit);
+    } else {
+      const body =
+        path("M55 153Q50 108 75 103H108Q128 106 123 155Q92 165 55 153Z", SHIRT) +
+        path("M57 152L68 118Q66 152 121 151L120 156Q84 163 57 152", SHADE, "none") +
+        (jacket
+          ? path("M75 106L93 158H112L110 104", PAPER) + line("M70 111l5 12 -4 4 13 18", 2)
+          : line("M78 108Q92 122 105 108", 4, ACCENT)) +
+        path("M79 94V108Q89 118 103 107V94", SKIN);
 
-    const art = legs(habit) + group("breathe", body + head(idx, habit) + accessories(habit));
+      art = legs(habit) + group("breathe", body + head(idx, habit) + accessories(habit));
+    }
     const viewBox = closeUp ? "13 -12 174 174" : "0 0 200 232";
     const style =
       `--skin:${tone};--hair:${locks};--shirt:${cloth};--accent:${trim};` +

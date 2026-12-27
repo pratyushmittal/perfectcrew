@@ -24,6 +24,15 @@ Feature: Perfect Crew Web UI
     Then the roster shows only "Leo"
     And there are no browser console or page errors
 
+  Scenario: Dragging an employee on the scene stage moves and persists their spot
+    Given a Perfect Crew office with active employees "Maya" and "Leo"
+    When I open the app in the browser
+    And I drag "Maya" to a new spot on the scene stage
+    Then "Maya" moved to the new spot without opening the detail page
+    When I reload the page
+    Then "Maya" stays at the moved spot on the scene stage
+    And there are no browser console or page errors
+
   Scenario: Hiring a candidate and discarding the hire during onboarding
     Given a configured Perfect Crew office with mocked LLM auditions
     When I open the app in the browser
@@ -99,4 +108,13 @@ Feature: Perfect Crew Web UI
     And I open "Maya" from the scene stage
     Then the chat has no unread divider
     And Escape blurs the focused composer before leaving the employee page
+    And there are no browser console or page errors
+
+  Scenario: Quoting selected text from an employee reply into the chat composer
+    Given a Perfect Crew office with active employees "Maya" and "Leo" and mocked replies
+    And "Maya" has an initial conversation
+    When I open the app in the browser
+    And I open "Maya" from the scene stage
+    And I select text in "Maya"'s reply and click Quote
+    Then the chat composer contains the quoted text followed by an empty line with cursor at the end
     And there are no browser console or page errors

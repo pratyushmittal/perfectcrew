@@ -835,6 +835,83 @@ def then_escape_blurs_composer_first(ui_ctx: dict[str, Any]) -> None:
     expect(page.locator(".stage")).to_be_visible()
 
 
+@when(parsers.parse('I select text in "{name}"\'s reply and click Quote'))
+def when_select_and_quote(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    msg = page.locator(".msg-assistant p").first
+    expect(msg).to_be_visible()
+    selected = msg.evaluate(
+        """(el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            return sel.toString().trim();
+        }"""
+    )
+    assert selected
+    ui_ctx["quoted_text"] = selected
+    quote_btn = page.locator(".quote-popover")
+    expect(quote_btn).to_be_visible()
+    quote_btn.click()
+
+
+@then(
+    "the chat composer contains the quoted text followed by an empty line with cursor at the end"
+)
+def then_composer_has_quote_and_cursor(ui_ctx: dict[str, Any]) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".quote-popover")).to_be_hidden()
+    composer = page.locator(".chat-composer textarea")
+    expected = f"> {ui_ctx['quoted_text']}\n\n"
+    expect(composer).to_have_value(expected)
+    expect(composer).to_be_focused()
+    cursor = composer.evaluate("(el) => [el.selectionStart, el.selectionEnd]")
+    assert cursor == [len(expected), len(expected)]
+    page.keyboard.type("My reply")
+    expect(composer).to_have_value(f"{expected}My reply")
+
+
+@when(parsers.parse('I drag "{name}" to a new spot on the scene stage'))
+def when_drag_actor_on_scene(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    actor = page.locator(".scene-actor", has_text=name)
+    expect(actor).to_be_visible()
+    before = actor.bounding_box()
+    assert before is not None
+    ui_ctx["drag_before"] = before
+    cx = before["x"] + before["width"] / 2
+    cy = before["y"] + before["height"] / 2
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    page.mouse.move(cx + 160, cy + 70, steps=10)
+    page.mouse.up()
+
+
+@then(parsers.parse('"{name}" moved to the new spot without opening the detail page'))
+def then_actor_moved_without_opening(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    expect(page.locator(".stage")).to_be_visible()
+    expect(page.locator(".detail")).to_have_count(0)
+    actor = page.locator(".scene-actor", has_text=name)
+    after = actor.bounding_box()
+    before = ui_ctx["drag_before"]
+    assert after is not None
+    assert after["x"] - before["x"] > 100
+    assert after["y"] - before["y"] > 35
+    ui_ctx["drag_pos"] = actor.evaluate("(el) => [el.style.left, el.style.top]")
+
+
+@then(parsers.parse('"{name}" stays at the moved spot on the scene stage'))
+def then_actor_stays_at_moved_spot(ui_ctx: dict[str, Any], name: str) -> None:
+    page: Page = ui_ctx["page"]
+    actor = page.locator(".scene-actor", has_text=name)
+    expect(actor).to_be_visible()
+    reloaded_pos = actor.evaluate("(el) => [el.style.left, el.style.top]")
+    assert reloaded_pos == ui_ctx["drag_pos"]
+
+
 @then("there are no browser console or page errors")
 def then_no_errors(ui_ctx: dict[str, Any]) -> None:
     assert ui_ctx["errors"] == [], f"Browser errors: {ui_ctx['errors']}"
