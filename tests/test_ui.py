@@ -854,7 +854,17 @@ def when_select_and_quote(ui_ctx: dict[str, Any], name: str) -> None:
     ui_ctx["quoted_text"] = selected
     quote_btn = page.locator(".quote-popover")
     expect(quote_btn).to_be_visible()
-    quote_btn.click()
+    before = quote_btn.bounding_box()
+    assert before is not None
+    cx = before["x"] + before["width"] / 2
+    cy = before["y"] + before["height"] / 2
+    page.mouse.move(cx, cy)
+    page.mouse.down()
+    page.wait_for_timeout(120)
+    during = quote_btn.bounding_box()
+    assert during is not None
+    assert abs(during["x"] - before["x"]) < 4 and abs(during["y"] - before["y"]) < 4
+    page.mouse.up()
 
 
 @then(

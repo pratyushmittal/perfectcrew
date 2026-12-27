@@ -49,6 +49,21 @@
     </button>
   </aside>
 
+  <!-- Floating quote button for selected text in chat or journal -->
+  <button
+    type="button"
+    class="quote-popover"
+    x-show="quoteBtn"
+    x-cloak
+    :class="{ below: quoteBtn?.below }"
+    :style="quoteBtn ? `left:${quoteBtn.x}px;top:${quoteBtn.y}px` : ''"
+    @mousedown.prevent
+    @click="insertQuote()"
+  >
+    <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#quote"/></svg>
+    <span>Quote</span>
+  </button>
+
   <main x-cloak>
     <!-- 1. SCENE VIEW -->
     <section class="stage" x-ref="stage" x-show="view === 'office' && officeLayout === 'scene'" :aria-label="currentScene().name">
@@ -719,20 +734,6 @@
                 </template>
               </div>
             </template>
-
-            <button
-              type="button"
-              class="quote-popover"
-              x-show="quoteBtn"
-              x-cloak
-              :class="{ below: quoteBtn?.below }"
-              :style="quoteBtn ? `left:${quoteBtn.x}px;top:${quoteBtn.y}px` : ''"
-              @mousedown.prevent
-              @click="insertQuote()"
-            >
-              <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#quote"/></svg>
-              <span>Quote</span>
-            </button>
           </div>
 
           <aside class="profile">
