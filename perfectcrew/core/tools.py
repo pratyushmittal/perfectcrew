@@ -7,7 +7,7 @@ import mimetypes
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from callable_ai import ToolCallResult
@@ -285,18 +285,15 @@ async def load_image(image_path: str, *, employee: Employee) -> ToolCallResult:
 
     encoded = base64.b64encode(data).decode("ascii")
     # OpenAI Responses API `function_call_output.output` accepts a list of input_image items.
-    return cast(
-        ToolCallResult,
-        {
-            "content": [
-                {
-                    "type": "input_image",
-                    "image_url": f"data:{mime_type};base64,{encoded}",
-                    "detail": "auto",
-                }
-            ]
-        },
-    )
+    return {
+        "content": [
+            {
+                "type": "input_image",
+                "image_url": f"data:{mime_type};base64,{encoded}",
+                "detail": "auto",
+            }
+        ]
+    }
 
 
 async def generate_image(

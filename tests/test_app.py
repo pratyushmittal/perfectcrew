@@ -30,6 +30,12 @@ from perfectcrew.core.llm_calls.auditions import (
 )
 
 
+def _json_content(result: Any) -> Any:
+    content = result["content"]
+    assert isinstance(content, str)
+    return json.loads(content)
+
+
 @pytest.fixture
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "perfectcrew-home"
@@ -439,52 +445,42 @@ async def test_shell_tool_and_blog_entries(isolated_env: Path, tmp_path: Path) -
         5,
         employee=emp,
     )
-    payload = json.loads(res["content"])
+    payload = _json_content(res)
     assert payload["exit_code"] == 0
     assert "hello-perfectcrew" in payload["stdout"]
 
     # Granted read-only directory: read succeeds, write is blocked by macOS Seatbelt
-    ro_read = json.loads(
-        (
-            await tools.run_shell_call(
-                f"cat {ro_dir}/note.txt", "read ro", 5, employee=emp
-            )
-        )["content"]
+    ro_read = _json_content(
+        await tools.run_shell_call(f"cat {ro_dir}/note.txt", "read ro", 5, employee=emp)
     )
     assert ro_read["exit_code"] == 0
     assert "read-only-ok" in ro_read["stdout"]
 
-    ro_write = json.loads(
-        (
-            await tools.run_shell_call(
-                f"echo nope > {ro_dir}/blocked.txt", "write ro", 5, employee=emp
-            )
-        )["content"]
+    ro_write = _json_content(
+        await tools.run_shell_call(
+            f"echo nope > {ro_dir}/blocked.txt", "write ro", 5, employee=emp
+        )
     )
     assert ro_write["exit_code"] != 0
     assert not (ro_dir / "blocked.txt").exists()
 
     # Granted read_write directory: write succeeds
-    rw_write = json.loads(
-        (
-            await tools.run_shell_call(
-                f"echo ok > {rw_dir}/allowed.txt", "write rw", 5, employee=emp
-            )
-        )["content"]
+    rw_write = _json_content(
+        await tools.run_shell_call(
+            f"echo ok > {rw_dir}/allowed.txt", "write rw", 5, employee=emp
+        )
     )
     assert rw_write["exit_code"] == 0
     assert (rw_dir / "allowed.txt").read_text(encoding="utf-8").strip() == "ok"
 
     # Real $HOME is blocked from writes by the sandbox
-    home_write = json.loads(
-        (
-            await tools.run_shell_call(
-                f"touch {Path.home()}/.perfectcrew-sandbox-probe",
-                "probe home",
-                5,
-                employee=emp,
-            )
-        )["content"]
+    home_write = _json_content(
+        await tools.run_shell_call(
+            f"touch {Path.home()}/.perfectcrew-sandbox-probe",
+            "probe home",
+            5,
+            employee=emp,
+        )
     )
     assert home_write["exit_code"] != 0
 
@@ -496,8 +492,10 @@ async def test_shell_tool_and_blog_entries(isolated_env: Path, tmp_path: Path) -
 
     loaded = await tools.load_image("shot.png", employee=emp)
     assert isinstance(loaded["content"], list)
-    assert loaded["content"][0]["type"] == "input_image"
-    assert loaded["content"][0]["image_url"].startswith("data:image/png;base64,")
+    first_part = loaded["content"][0]
+    assert first_part["type"] == "input_image"
+    image_url = first_part.get("image_url")
+    assert isinstance(image_url, str) and image_url.startswith("data:image/png;base64,")
 
     blocked = await tools.load_image(str(outside), employee=emp)
     assert "outside" in blocked["content"]
@@ -1087,21 +1085,19 @@ async def test_sandbox_env_compact_mcp_and_replay_pruning(
 
     monkeypatch.setattr(tools, "list_mcp_tools", fake_list_mcp_tools)
 
-    compact = json.loads(
-        (await tools.mcp_list_tools("canva", "", employee=emp))["content"]
-    )
+    compact = _json_content(await tools.mcp_list_tools("canva", "", employee=emp))
     assert len(compact["canva"]) == 2
     assert "input_schema" not in compact["canva"][0]
     assert compact["canva"][0]["description"] == "Create a design."
 
-    detailed = json.loads(
-        (await tools.mcp_list_tools("canva", "export-design", employee=emp))["content"]
+    detailed = _json_content(
+        await tools.mcp_list_tools("canva", "export-design", employee=emp)
     )
     assert [t["name"] for t in detailed["canva"]] == ["export-design"]
     assert "input_schema" in detailed["canva"][0]
 
-    typo = json.loads(
-        (await tools.mcp_list_tools("canva", "missing-tool", employee=emp))["content"]
+    typo = _json_content(
+        await tools.mcp_list_tools("canva", "missing-tool", employee=emp)
     )
     assert "Available: create-design, export-design" in typo["canva"]
 
